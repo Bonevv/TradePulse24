@@ -211,3 +211,41 @@ class SignalNewsTest {
         assertTrue(a.title.contains("2 нови сигнала")); assertTrue(a.body.startsWith("⚠"))
     }
 }
+
+/** Истински формати на заглавия от FXStreet (взети от адресите на техните новини). */
+class FxStreetTitlesTest {
+    private fun r(t: String) = Releases.fromTitle(t)
+
+    @Test fun belowExpectationsWithActual() {
+        val a = r("United States Average Hourly Earnings (MoM) below expectations (0.3%) in March: Actual (0.2%)")!!
+        assertEquals("USD", a.currency); assertEquals("Average Hourly Earnings (MoM)", a.indicator); assertEquals("0.2%", a.actual); assertEquals("0.3%", a.forecast)
+        assertEquals(1.0, Calendar.similarity("Average Hourly Earnings m/m", a.indicator), 1e-9)
+        assertEquals(0.0, Calendar.similarity("Average Hourly Earnings y/y", a.indicator), 1e-9)
+    }
+
+    @Test fun meetsForecasts() {
+        val a = r("United States Average Hourly Earnings (MoM) meets forecasts (0.3%) in August")!!
+        assertEquals("0.3%", a.actual); assertEquals("0.3%", a.forecast)
+        val b = r("United States Average Hourly Earnings (MoM) in line with expectations (0.3%) in May")!!
+        assertEquals("0.3%", b.actual)
+    }
+
+    @Test fun registeredAndCameIn() {
+        assertEquals("0.1%", r("United States Average Hourly Earnings (MoM) registered at 0.1%, below expectations (0.3%) in September")!!.actual)
+        val c = r("Canada Net Change in Employment came in at 53.6K, above expectations (5K) in November")!!
+        assertEquals("CAD", c.currency); assertEquals("53.6K", c.actual); assertEquals("5K", c.forecast)
+        assertEquals(1.0, Calendar.similarity("Employment Change", c.indicator), 1e-9)
+        assertEquals(0.0, Calendar.similarity("Unemployment Rate", c.indicator), 1e-9)
+    }
+
+    @Test fun breakingAndSigns() {
+        val a = r("Breaking: Canadian Unemployment Rate dropped to 6.5% in November")!!
+        assertEquals("CAD", a.currency); assertEquals("6.5%", a.actual); assertNull(a.forecast)
+        val b = r("Canada: Employment decreased by 71.2K in November vs. +10.0K expected")!!
+        assertEquals("-71.2K", b.actual); assertEquals("10.0K", b.forecast)
+        assertEquals("130K", r("US Nonfarm Payrolls increased 130K in July vs 158K expected")!!.actual)
+        assertEquals("6.8%", r("Canada Unemployment Rate rises to 6.8% in November vs. 6.6% expected")!!.actual)
+        assertNull(r("EUR/USD: 1.0850 as traders wait for data"))
+        assertNull(r("Gold rises to fresh record as Fed bets grow"))
+    }
+}

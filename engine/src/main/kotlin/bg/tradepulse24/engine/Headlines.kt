@@ -87,28 +87,55 @@ object Releases {
         "improve|improved|improves|slow|slowed|slows|accelerate|accelerated|accelerates|register|registered|registers|print|printed|prints|" +
         "hold steady|held steady|holds steady|steady|unchanged|beat|beats|miss|misses|missed|hit|hits|reach|reached|reaches"
     /** Глагол („rises to“, „came in at“) или двоеточие („Employment Change: 25.3K“) между показателя и стойността. */
-    private val VERB = Regex("\\s*:\\s+|\\s+(?:$VERBS)\\b(?:\\s+(?:by|to|at|on))?\\s+", RegexOption.IGNORE_CASE)
-    private val VALUE = Regex("^(-?\\d+(?:[.,]\\d+)?)\\s*(%|K|M|B|T|million|billion|thousand)?", RegexOption.IGNORE_CASE)
-    private const val V = "(-?\\d+(?:[.,]\\d+)?\\s*(?:%|K|M|B|T)?)"
+    private val VERB = Regex("\\s*:\\s+|\\s+($VERBS)\\b(?:\\s+(by|to|at|on))?\\s+", RegexOption.IGNORE_CASE)
+    private val VALUE = Regex("^([+-]?\\d+(?:[.,]\\d+)?)\\s*(%|K|M|B|T|million|billion|thousand)?", RegexOption.IGNORE_CASE)
+    private const val V = "([+-]?\\d+(?:[.,]\\d+)?\\s*(?:%|K|M|B|T)?)"
+    private const val EXPECTED = "(?:expectations|forecasts?|consensus|estimates?)"
     private val EXPECT = listOf(
         "(?:vs\\.?|versus|against|than)\\s+(?:the\\s+)?(?:expected|expectations|forecast|consensus|estimates?)?\\s*(?:of\\s+)?\\(?$V",
-        "(?:above|below|beating|missing|matching|in line with|meeting|short of)\\s+(?:the\\s+)?(?:market\\s+)?(?:expectations|forecasts?|consensus|estimates?)\\s*(?:of\\s+)?\\(?$V",
+        "(?:above|below|beating|missing|matching|in line with|meeting|short of)\\s+(?:the\\s+)?(?:market\\s+)?$EXPECTED\\s*(?:of\\s+)?\\(?$V",
         "$V\\)?\\s+(?:expected|forecast|consensus)",
         "(?:expected|forecast|consensus|estimates?)\\s*(?:of|at|:)?\\s*\\(?$V",
     ).map { Regex(it, RegexOption.IGNORE_CASE) }
+    /** FXStreet: „X below expectations (0.3%) in March: Actual (0.2%)“, „X meets forecasts (0.3%) in August“. */
+    private val COMPARE = Regex("\\s+(above|below|beats?|misses|missed|meets?|matches|in line with|exceeds?|tops?)\\s+(?:the\\s+)?(?:market\\s+)?$EXPECTED\\s*\\(?$V\\)?", RegexOption.IGNORE_CASE)
+    private val ACTUAL = Regex("actual\\s*[:(]?\\s*$V", RegexOption.IGNORE_CASE)
+    private val PREFIX = Regex("^(?:breaking|flash|update|alert|live|just in|data)\\s*[:\\-–|]\\s*", RegexOption.IGNORE_CASE)
+    private val DOWN = Regex("^(?:fall|falls|fell|decrease|decreased|decreases|drop|dropped|drops|decline|declined|declines|contract|contracted|contracts|plunge|plunged|plunges)$", RegexOption.IGNORE_CASE)
 
-    fun fromTitle(title: String): Release? {
-        if (!Regex("expect|forecast|consensus|estimate|vs\\.?\\s|versus", RegexOption.IGNORE_CASE).containsMatchIn(title)) return null
+    private fun clean(v: String) = v.replace(" ", "").replace(',', '.').removePrefix("+")
+
+    fun fromTitle(raw: String): Release? {
+        val title = raw.trim().replace(PREFIX, "")
         val (currency, prefix) = COUNTRY.firstNotNullOfOrNull { (c, r) -> r.find(title)?.let { c to it } } ?: return null
         val rest = title.substring(prefix.range.last + 1).trimStart(':', '-', '–', ' ')
-        val verb = VERB.find(rest) ?: return null
+        val verb = VERB.find(rest)
+        val cmp = COMPARE.find(rest)
+        // 1) Без глагол: сравнение с очакванията, а резултатът е в „Actual (…)“ или е равен на прогнозата.
+        if (cmp != null && (verb == null || cmp.range.first < verb.range.first)) {
+            val indicator = rest.substring(0, cmp.range.first).trim().trimEnd(':', ',')
+            if (indicator.isEmpty() || indicator.length > 80) return null
+            val forecast = clean(cmp.groupValues[2])
+            val word = cmp.groupValues[1].lowercase()
+            val actual = ACTUAL.find(rest.substring(cmp.range.last + 1))?.groupValues?.get(1)?.let(::clean)
+                ?: if (word.startsWith("meet") || word.startsWith("match") || word == "in line with") forecast else return null
+            return Release(currency, indicator, actual, forecast)
+        }
+        // 2) С глагол или двоеточие: „X came in at 0.2%, below expectations (0.3%)“, „X rises to 6.8% vs 6.6% expected“.
+        if (verb == null) return null
+        val colon = verb.groupValues[1].isEmpty()
         val indicator = rest.substring(0, verb.range.first).trim().trimEnd(':', ',')
         if (indicator.isEmpty() || indicator.length > 80) return null
         val v = VALUE.find(rest.substring(verb.range.last + 1)) ?: return null
         val unit = when (v.groupValues[2].lowercase()) { "thousand" -> "K"; "million" -> "M"; "billion" -> "B"; else -> v.groupValues[2].uppercase() }
+        var actual = clean(v.groupValues[1]) + unit
+        // „Employment decreased by 71.2K“ → −71.2K.
+        if (DOWN.matches(verb.groupValues[1].trim()) && verb.groupValues[2].let { it.isEmpty() || it.equals("by", true) } && !v.groupValues[1].startsWith("-")) actual = "-$actual"
         val after = rest.substring(verb.range.last + 1 + v.range.last + 1)
-        val expected = EXPECT.firstNotNullOfOrNull { it.find(after)?.groupValues?.get(1) }?.replace(" ", "")
-        return Release(currency, indicator, v.groupValues[1].replace(',', '.') + unit, expected)
+        val expected = EXPECT.firstNotNullOfOrNull { it.find(after)?.groupValues?.get(1) }?.let(::clean)
+        // Само двоеточие без очаквания е твърде неясно („EUR/USD: 1.0850“).
+        if (colon && expected == null) return null
+        return Release(currency, indicator, actual, expected)
     }
 }
 

@@ -87,19 +87,42 @@ private fun CalendarTab(state: UiState, vm: MainViewModel) {
                 state.calendar.error?.let { Hint("⚠ $it", Warn) }
             }
         }
+        // Първо предстоящите (от най-близката), после излезлите — най-новите горе и ясно отбелязани като минали.
+        val upcoming = events.filter { it.time > state.now }.sortedBy { it.time }
+        val past = events.filter { it.time <= state.now }.sortedByDescending { it.time }
+        fun dayLabel(t: Long) = when (MarketTime.dayKey(t)) {
+            MarketTime.dayKey(state.now) -> "Днес"; MarketTime.dayKey(state.now + 86400) -> "Утре"; MarketTime.dayKey(state.now - 86400) -> "Вчера"
+            else -> MarketTime.sofia(t).let { "%02d.%02d".format(it.dayOfMonth, it.monthValue) }
+        }
+        fullLine("h-up") { SectionTitle(if (upcoming.isEmpty()) "Предстоящи · няма" else "Предстоящи") }
         var lastDay = ""
-        for (e in events) {
+        for (e in upcoming) {
             val day = MarketTime.dayKey(e.time)
             if (day != lastDay) {
                 lastDay = day
-                val label = when (day) { MarketTime.dayKey(state.now) -> "Днес"; MarketTime.dayKey(state.now + 86400) -> "Утре"; MarketTime.dayKey(state.now - 86400) -> "Вчера"; else -> MarketTime.sofia(e.time).let { "%02d.%02d".format(it.dayOfMonth, it.monthValue) } }
-                fullLine("d-$day") { SectionTitle(label) }
+                fullLine("d-$day") { Text(dayLabel(e.time), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             item(key = e.id) { EventCard(e, state, vm) }
+        }
+        if (past.isNotEmpty()) {
+            fullLine("h-past") { SectionTitle("Вече излезли · последните 18 часа") }
+            items(past, key = { "p-" + it.id }) { EventCard(it, state, vm) }
         }
         if (events.isEmpty()) fullLine("empty") { Panel { Hint("Няма събития с избраната важност за следващите дни.") } }
     }
 }
+
+/** „5 мин“, „2 ч 10 мин“, „1 ден 3 ч“. */
+fun span(seconds: Long): String {
+    val m = (seconds / 60).coerceAtLeast(1)
+    return when {
+        m < 60 -> "$m мин"
+        m < 24 * 60 -> "${m / 60} ч" + (if (m % 60 > 0) " ${m % 60} мин" else "")
+        else -> "${m / 1440} " + (if (m / 1440 == 1L) "ден" else "дни") + (if ((m % 1440) / 60 > 0) " ${(m % 1440) / 60} ч" else "")
+    }
+}
+
+private fun dayWord(t: Long, now: Long) = if (MarketTime.dayKey(t) == MarketTime.dayKey(now)) "" else "вчера, "
 
 @Composable
 private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
@@ -108,12 +131,18 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
     val soon = e.time > state.now && e.time - state.now < 3600
     Panel(Modifier.animateContentSize().clickable { open = !open }, border = if (soon) impactColor(e.impact) else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(MarketTime.sofia(e.time).let { "%02d:%02d".format(it.hour, it.minute) }, fontWeight = FontWeight.Bold, modifier = Modifier.width(52.dp))
+            Text(MarketTime.sofia(e.time).let { "%02d:%02d".format(it.hour, it.minute) }, fontWeight = FontWeight.Bold, modifier = Modifier.width(52.dp),
+                color = if (e.time <= state.now) Muted else MaterialTheme.colorScheme.onSurface)
             Pill(e.currency, MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(6.dp))
             Pill(impactText(e.impact), impactColor(e.impact))
             Spacer(Modifier.weight(1f))
-            if (soon) Text("след ${(e.time - state.now) / 60} мин", color = Warn, fontSize = 12.sp)
+            val diff = e.time - state.now
+            when {
+                diff <= 0 -> Text("излезе ${dayWord(e.time, state.now)}преди ${span(-diff)}", color = Muted, fontSize = 12.sp)
+                soon -> Text("след ${span(diff)}", color = Warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                diff < 24 * 3600 -> Text("след ${span(diff)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            }
         }
         Text(e.titleBg.ifEmpty { e.title }, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
         if (e.titleBg.isNotEmpty()) Hint(e.title)
@@ -122,7 +151,7 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
             Stat("Предишна", e.previous.ifBlank { "—" })
             val waiting = e.actual == null && e.time <= state.now
             Stat("Резултат", e.actual ?: if (!waiting) "—" else if (state.now - e.time < 45 * 60) "чака се" else "няма данни",
-                when { surprise?.good == true -> Buy; surprise?.good == false -> Sell; waiting -> Muted; else -> MaterialTheme.colorScheme.onSurface })
+                when { surprise?.good == true -> Buy; surprise?.good == false -> Sell; waiting -> Muted; else -> MaterialTheme.colorScheme.onSurface }, width = 130.dp)
         }
         e.source?.let { Hint("Резултатът е от заглавие на $it", Muted) }
         if (e.actual == null && e.time <= state.now && state.now - e.time >= 45 * 60 && e.impact != "holiday")
@@ -182,7 +211,9 @@ private fun BriefTab(state: UiState, vm: MainViewModel) {
         Panel {
             Text("Обзор от Пулс", fontWeight = FontWeight.Bold, fontSize = 17.sp)
             if (state.brief.text.isNotBlank()) {
-                Hint("${MarketTime.label(state.brief.time, state.now)} · ${state.brief.model}")
+                Hint("Направен в ${MarketTime.label(state.brief.time, state.now)} (преди ${span(state.now - state.brief.time)}) · ${state.brief.model}")
+                if (state.now - state.brief.time > 3 * 3600)
+                    Hint("⚠ Обзорът е стар — часовете в него са от момента, в който е направен, и част от събитията вече са минали. Натисни „Нов обзор“ за свеж.", Warn)
                 Spacer(Modifier.height(8.dp))
                 Text(state.brief.text, fontSize = 15.sp, lineHeight = 22.sp)
             } else Hint("Още няма обзор. Автоматично се прави в делничните дни около ${state.settings.briefHour}:00 или с бутона долу.")

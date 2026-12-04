@@ -189,12 +189,19 @@ object Sync {
     /** Отделно събуждане точно за напомнянето преди следващата важна новина. */
     fun scheduleReminder(app: TradePulseApp, now: Long) {
         val settings = app.files.settings()
-        if (settings.eventMinutes <= 0 || !settings.notifyEvents) return
-        val next = app.files.calendar().events.firstOrNull { e ->
-            e.currency in Instruments.CURRENCIES && settings.impactOk(e.impact) && e.time - settings.eventMinutes * 60 > now + 60 && e.time - now < 26 * 3600
-        } ?: return
-        val delay = next.time - settings.eventMinutes * 60 - now
-        val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network).setInitialDelay(delay, TimeUnit.SECONDS).build()
-        WorkManager.getInstance(app).enqueueUniqueWork("reminder", ExistingWorkPolicy.REPLACE, request)
+        val events = app.files.calendar().events.filter { it.currency in Instruments.CURRENCIES && it.time - now < 26 * 3600 }
+        val manager = WorkManager.getInstance(app)
+        if (settings.eventMinutes > 0 && settings.notifyEvents) {
+            events.firstOrNull { e -> settings.impactOk(e.impact) && e.time - settings.eventMinutes * 60 > now + 60 }?.let { next ->
+                val delay = next.time - settings.eventMinutes * 60 - now
+                manager.enqueueUniqueWork("reminder", ExistingWorkPolicy.REPLACE,
+                    OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network).setInitialDelay(delay, TimeUnit.SECONDS).build())
+            }
+        }
+        // 4 минути след важна новина: заглавието с резултата вече е излязло и още е в RSS — хващаме го веднага.
+        events.firstOrNull { e -> (e.impact == "high" || e.impact == "medium") && !e.released && e.time + 240 > now + 30 }?.let { next ->
+            manager.enqueueUniqueWork("result", ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network).setInitialDelay(next.time + 240 - now, TimeUnit.SECONDS).build())
+        }
     }
 }

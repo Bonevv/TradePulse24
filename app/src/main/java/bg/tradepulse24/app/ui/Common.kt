@@ -81,8 +81,8 @@ fun Panel(modifier: Modifier = Modifier, border: Color? = null, content: @Compos
 }
 
 @Composable
-fun Stat(label: String, value: String, color: Color = MaterialTheme.colorScheme.onSurface, modifier: Modifier = Modifier) {
-    Column(modifier.width(IntrinsicStat)) {
+fun Stat(label: String, value: String, color: Color = MaterialTheme.colorScheme.onSurface, modifier: Modifier = Modifier, width: androidx.compose.ui.unit.Dp = IntrinsicStat) {
+    Column(modifier.width(width)) {
         Text(label, fontSize = 11.sp, color = Muted, maxLines = 1)
         Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
