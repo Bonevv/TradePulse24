@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import bg.tradepulse24.app.Runner
 import bg.tradepulse24.app.Secrets
+import bg.tradepulse24.app.Updater
 import bg.tradepulse24.app.nowSeconds
 import bg.tradepulse24.app.tp
 import bg.tradepulse24.engine.AiClient
@@ -51,6 +52,14 @@ data class UiState(
     val briefWorking: Boolean = false,
     val checking: String? = null,
     val message: String? = null,
+    /** Обновления от GitHub: последната проверка, по-нова версия (ако има), сваляне 0..1. */
+    val updateState: bg.tradepulse24.engine.UpdateState = bg.tradepulse24.engine.UpdateState(),
+    val update: bg.tradepulse24.engine.UpdateInfo? = null,
+    val updateRepo: String = "",
+    val versionName: String = "",
+    val versionCode: Int = 0,
+    val downloading: Float? = null,
+    val updateChecking: Boolean = false,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -73,13 +82,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             UiState(
                 ready = true, now = nowSeconds(), run = files.run(), calendar = files.calendar(), headlines = files.headlines(), cycle = files.cycleState(),
                 brief = files.brief(), settings = settings, prices = files.store.state(),
-                keys = listOf(Secrets.TIINGO, Secrets.TWELVE, Secrets.GROQ, Secrets.GEMINI).associateWith { app.secrets.get(it).isNotEmpty() },
+                keys = listOf(Secrets.TIINGO, Secrets.TWELVE, Secrets.GROQ, Secrets.GEMINI, Secrets.GITHUB).associateWith { app.secrets.get(it).isNotEmpty() },
                 selection = settings.selection(app.catalog),
                 coverage = Instruments.KEYS.associateWith { runCatching { files.store.bars(it, Bars.M15).lastOrNull()?.get(0)?.toLong() }.getOrNull() },
                 chat = files.chat(),
+                updateState = files.update(),
+                update = Updater.available(app, files.update()),
+                updateRepo = Updater.repo(app),
+                versionName = bg.tradepulse24.app.BuildConfigInfo.version(app),
+                versionCode = Updater.currentCode(app),
             )
         }
-        _state.update { old -> s.copy(refreshing = old.refreshing, asking = old.asking, chatInfo = old.chatInfo, briefWorking = old.briefWorking, checking = old.checking, message = old.message) }
+        _state.update { old -> s.copy(refreshing = old.refreshing, asking = old.asking, chatInfo = old.chatInfo, briefWorking = old.briefWorking, checking = old.checking, message = old.message,
+            downloading = old.downloading, updateChecking = old.updateChecking) }
     }
 
     /** Докато приложението е на екрана: обновява часовника всяка минута и пуска цикъл на 5 минути. */
@@ -181,6 +196,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSelection(keys: Set<String>) {
         updateSettings { it.copy(selected = keys) }
         viewModelScope.launch { delay(300); refresh(force = false, quiet = true) }
+    }
+
+    /** Дневна / суинг / и двете. Ако с новия стил не остане нищо избрано — добавя най-силните за него. */
+    fun setStyle(style: String) {
+        updateSettings { s ->
+            val next = s.copy(tradeStyle = style)
+            val selected = s.selected
+            if (selected != null && next.selection(catalog).isEmpty()) next.copy(selected = selected + catalog.defaults(style = style)) else next
+        }
+        viewModelScope.launch { delay(300); refresh(force = false, quiet = true) }
+    }
+
+    fun checkUpdate() {
+        if (_state.value.updateChecking) return
+        _state.update { it.copy(updateChecking = true) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { Updater.check(app, nowSeconds(), quiet = false) }
+            _state.update { it.copy(updateChecking = false) }
+            load()
+            val fresh = Updater.available(app, result)
+            say(result.error ?: if (fresh != null) "Има нова версия: ${fresh.name}" else "Имаш последната версия (${result.latest?.name ?: "—"})")
+        }
+    }
+
+    /** Сваля новото APK и отваря инсталатора на Android. */
+    fun installUpdate() {
+        val info = _state.value.update ?: return
+        if (_state.value.downloading != null) return
+        if (!Updater.canInstall(app)) {
+            Updater.openInstallPermission(app)
+            say("Разреши „Инсталиране на неизвестни приложения“ за TradePulse24 и натисни „Обнови“ отново.")
+            return
+        }
+        _state.update { it.copy(downloading = 0f) }
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { Updater.download(app, info) { p -> _state.update { s -> s.copy(downloading = p) } } }
+                Updater.install(app, file)
+            } catch (e: Throwable) {
+                say("Обновяване: " + (e.message ?: e.javaClass.simpleName))
+            } finally {
+                _state.update { it.copy(downloading = null) }
+            }
+        }
     }
 
     fun toggle(key: String) {

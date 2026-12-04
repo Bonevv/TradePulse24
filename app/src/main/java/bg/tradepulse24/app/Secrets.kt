@@ -56,5 +56,7 @@ class Secrets(context: Context) {
         const val TWELVE = "twelve"
         const val GROQ = "groq"
         const val GEMINI = "gemini"
+        /** Само за обновления от частно GitHub хранилище (fine-grained токен с право само за четене). */
+        const val GITHUB = "github"
     }
 }

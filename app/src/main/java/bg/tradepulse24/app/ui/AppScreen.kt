@@ -48,6 +48,12 @@ enum class Tab(val label: String, val icon: ImageVector) {
 @Composable
 fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
     val state by vm.state.collectAsState()
+    val speaking by vm.voice.speaking.collectAsState()
+    val stopButton: @Composable () -> Unit = {
+        if (speaking) androidx.compose.material3.ExtendedFloatingActionButton(onClick = { vm.stopSpeaking() }, containerColor = Sell, contentColor = androidx.compose.ui.graphics.Color.White) {
+            Text("⏹  Спри гласа", fontSize = 15.sp)
+        }
+    }
     val tab by tabFlow.collectAsState()
     val wide = LocalConfiguration.current.screenWidthDp >= 600
     val snackbar = remember { SnackbarHostState() }
@@ -66,7 +72,7 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
         }
     }
     if (wide) {
-        Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing) { padding ->
+        Scaffold(snackbarHost = { SnackbarHost(snackbar) }, floatingActionButton = stopButton, contentWindowInsets = WindowInsets.safeDrawing) { padding ->
             Row(Modifier.fillMaxSize().padding(padding)) {
                 NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                     for (t in Tab.entries) NavigationRailItem(selected = tab == t, onClick = { tabFlow.value = t }, icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 11.sp) })
@@ -77,6 +83,7 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
     } else {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
+            floatingActionButton = stopButton,
             contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
             bottomBar = {
                 NavigationBar {

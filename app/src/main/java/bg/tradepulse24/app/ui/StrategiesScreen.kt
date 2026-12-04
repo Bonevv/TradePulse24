@@ -46,8 +46,8 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
     var onlyApproved by rememberSaveable { mutableStateOf(true) }
     var onlyMine by rememberSaveable { mutableStateOf(false) }
     var pair by rememberSaveable { mutableStateOf("") }
-    var style by rememberSaveable { mutableStateOf("") }
-    val ranked = remember(catalog) { catalog.ranked() }
+    val style = state.settings.tradeStyle
+    val ranked = remember(catalog, style) { catalog.ranked(style) }
     val rows = remember(catalog) {
         val order = ranked.withIndex().associate { it.value to it.index }
         catalog.entries.flatMap { e -> e.pairs.map { p -> Row3("${e.id}|${p.pair}", e, p) } }
@@ -55,17 +55,17 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
     }
     val approved = remember(catalog) { catalog.approved.toSet() }
     val shown = rows.filter { r ->
-        (!onlyApproved || r.key in approved) && (!onlyMine || r.key in state.selection) && (pair.isEmpty() || r.eval.pair == pair) && (style.isEmpty() || r.entry.style == style)
+        (!onlyApproved || r.key in approved) && (!onlyMine || r.key in state.selection) && (pair.isEmpty() || r.eval.pair == pair) && catalog.styleOk(r.entry.id, style)
     }.take(400)
     LazyVerticalGrid(GridCells.Adaptive(360.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         fullLine("intro") {
             Panel {
                 Text("Следиш ${state.selection.size} комбинации", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                StylePicker(style) { vm.setStyle(it) }
                 Hint("Одобрени са само комбинации, които в историческия тест печелят по-добре от случайни входове със същия дял покупки (z ≥ 1,65), печелят и в първия, и в последния (отделен) период и остават на плюс при двоен спред, приплъзване и суап. Тестът е върху минали данни — не е гаранция.")
                 Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.setSelection(catalog.defaults().toSet()) }) { Text("Топ 15") }
+                    OutlinedButton(onClick = { vm.setSelection(catalog.defaults(style = style).toSet()) }) { Text("Топ ${minOf(15, ranked.size)}") }
                     OutlinedButton(onClick = { vm.setSelection(ranked.toSet()) }) { Text("Всички одобрени (${ranked.size})") }
-                    OutlinedButton(onClick = { vm.setSelection(ranked.filter { k -> catalog.entry(k.substringBefore('|'))?.style == "day" }.toSet()) }) { Text("Само дневни") }
                     OutlinedButton(onClick = { vm.setSelection(emptySet()) }) { Text("Нищо") }
                 }
             }
@@ -75,8 +75,6 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(onlyApproved, { onlyApproved = !onlyApproved }, label = { Text("Само одобрени") })
                     FilterChip(onlyMine, { onlyMine = !onlyMine }, label = { Text("Само следените") })
-                    FilterChip(style == "day", { style = if (style == "day") "" else "day" }, label = { Text("Дневни") })
-                    FilterChip(style == "swing", { style = if (style == "swing") "" else "swing" }, label = { Text("Суинг") })
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(pair.isEmpty(), { pair = "" }, label = { Text("Всички") })

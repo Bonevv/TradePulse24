@@ -5,6 +5,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import android.graphics.Canvas
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import bg.tradepulse24.app.ui.AppScreen
 import bg.tradepulse24.app.ui.MainViewModel
@@ -53,8 +55,15 @@ class ScreensTest {
                 why = "Цената затвори над Супертренда, а EMA 200 сочи нагоре.", dir = 1, fillPrice = 154.321, fillTime = now - 3600, stop = 153.5, stop0 = 153.5, tp1 = 155.9, tp2 = 157.2, exitRules = listOf("Стоп на входа след първа цел.")),
             Signal("s2", "lib_psar_ema-H1", "Parabolic SAR + EMA", "XAUUSD", "XAU/USD", "H1", "1 час", "day", "pending", signalTime = now - 900, validUntil = now + 3 * 3600,
                 orders = listOf(Order(1, "stop", 2650.5, 2640.0, 2671.0, 2690.0), Order(-1, "stop", 2630.0, 2641.0, 2610.0, 2590.0)), why = "Две поръчки около диапазона."),
+            Signal("s4", "lib_donchian-H1", "Пробив на Дончиан", "XAUUSD", "XAU/USD", "H1", "1 час", "day", "open", signalTime = now - 5400,
+                why = "Пробив на 20-часовия връх.", dir = 1, fillPrice = 2641.0, fillTime = now - 3000, stop = 2633.0, stop0 = 2633.0, tp1 = 2657.0, tp2 = 2665.0),
             Signal("s3", "lib_bb_revert-H4", "Връщане от Болинджър", "AUDUSD", "AUD/USD", "H4", "4 часа", "swing", "closed", reason = "tp2", signalTime = now - 86400, exitTime = now - 4000, dir = -1, r = 1.8),
         )
+        f.store.saveState(bg.tradepulse24.engine.PriceState(quotes = mapOf(
+            "USDJPY" to bg.tradepulse24.engine.Quote(154.36, now - 300, "tiingo"), "XAUUSD" to bg.tradepulse24.engine.Quote(2646.2, now - 300, "tiingo"),
+            "EURUSD" to bg.tradepulse24.engine.Quote(1.0850, now - 300, "tiingo")), updated = now - 300, source = "Tiingo"))
+        bg.tradepulse24.engine.Settings.save(f.settings, f.settings().copy(balance = 5000.0, riskPct = 1.0, accountCurrency = "USD"))
+        f.saveUpdate(bg.tradepulse24.engine.UpdateState(now - 600, bg.tradepulse24.engine.UpdateInfo(99, "TradePulse24 1.0.99", "Групи по инструмент, лот и цели.", "", "https://example.com/a.apk", 1)))
         writeAtomic(f.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now, MarketStatus(true, false, "Пазарът е отворен"), signals)))
         val events = listOf(
             CalendarEvent("e1", now + 600, "USD", "Non-Farm Employment Change", "high", "150K", "120K", null, "Нови работни места извън земеделието", "Основният доклад за пазара на труда в САЩ."),
@@ -72,12 +81,13 @@ class ScreensTest {
         f.saveChat(listOf(ChatMessage("user", "Какво да следя днес?"), ChatMessage("assistant", "Основното събитие е докладът за заетостта в САЩ в 15:30. Внимавай с отворената позиция по USD/JPY.")))
     }
 
-    private fun shoot(name: String, tab: Tab, expect: String) {
+    private fun shoot(name: String, tab: Tab, expect: String, action: () -> Unit = {}) {
         val vm = MainViewModel(app)
         val flow = MutableStateFlow(tab)
         compose.setContent { TpTheme { AppScreen(vm, flow) } }
         compose.waitForIdle()
         Thread.sleep(300); compose.waitForIdle()
+        action(); compose.waitForIdle()
         assertTrue("$name: липсва „$expect“", compose.onAllNodesWithText(expect, substring = true).fetchSemanticsNodes().isNotEmpty())
         val out = File("build/screens").apply { mkdirs() }
         val root = compose.activity.window.decorView.rootView
@@ -91,6 +101,16 @@ class ScreensTest {
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAsk() = shoot("phone-3-ask", Tab.ASK, "докладът за заетостта")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategies() = shoot("phone-4-strategies", Tab.STRATEGIES, "Следиш")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettings() = shoot("phone-5-settings", Tab.SETTINGS, "Tiingo")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalDetail() = shoot("phone-6-signal-detail", Tab.SIGNALS, "Примерни цели") {
+        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Супертренд", substring = true)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Примерни цели", substring = true)[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsRisk() = shoot("phone-7-settings-risk", Tab.SETTINGS, "Изтегли и инсталирай") {
+        compose.onAllNodesWithText("Изтегли и инсталирай", substring = true)[0].performScrollTo()
+    }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletNews() = shoot("tablet-2-news", Tab.NEWS, "Нови работни места")
 }

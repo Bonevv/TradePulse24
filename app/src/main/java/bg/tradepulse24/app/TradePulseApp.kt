@@ -68,9 +68,41 @@ object Runner {
         val settings = app.files.settings()
         for (a in report.announcements) if (a.notify) Notifier.post(app, a)
         app.changed.tryEmit(now)
-        for (a in report.announcements.filter { it.speak }.take(6)) app.voice.say(a.speech, settings.speechRate)
+        runCatching { Updater.check(app, now, quiet = true) }
+        val spoken = report.announcements.filter { it.speak && it.speech.isNotBlank() }.take(6)
+        if (settings.voiceOn && spoken.isNotEmpty()) {
+            val mark = app.voice.stops
+            Notifier.speaking(app, true)
+            try {
+                for (a in spoken) {
+                    if (app.voice.stops != mark || !app.files.settings().voiceOn) break
+                    app.voice.say(a.speech, settings.speechRate)
+                }
+            } finally {
+                Notifier.speaking(app, false)
+            }
+        }
         Sync.scheduleReminder(app, now)
         return report
+    }
+}
+
+/** Бутоните „Спри“ и „Изключи гласа“ в известието, докато приложението говори. */
+class VoiceReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.tp
+        app.voice.stop()
+        if (intent.action == OFF) {
+            val settings = app.files.settings()
+            bg.tradepulse24.engine.Settings.save(app.files.settings, settings.copy(voiceOn = false))
+            app.changed.tryEmit(nowSeconds())
+        }
+        Notifier.speaking(context, false)
+    }
+
+    companion object {
+        const val STOP = "bg.tradepulse24.STOP_VOICE"
+        const val OFF = "bg.tradepulse24.VOICE_OFF"
     }
 }
 
@@ -85,6 +117,26 @@ object Notifier {
         manager.createNotificationChannel(NotificationChannel(SIGNALS, "Сигнали", NotificationManager.IMPORTANCE_HIGH).apply { description = "Нови сигнали, входове, изходи и преместен стоп" })
         manager.createNotificationChannel(NotificationChannel(NEWS, "Новини", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Напомняния преди важни новини, резултати и важни заглавия" })
         manager.createNotificationChannel(NotificationChannel(BRIEF, "Сутрешен обзор", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    private const val SPEAKING_ID = 7002
+
+    /** Тихо известие „Говори…“ с бутони „Спри“ и „Изключи гласа“, докато се четат съобщенията. */
+    fun speaking(context: Context, on: Boolean) {
+        val manager = NotificationManagerCompat.from(context)
+        if (!on) { manager.cancel(SPEAKING_ID); return }
+        if (!allowed(context)) return
+        fun action(name: String, code: Int) = PendingIntent.getBroadcast(context, code, Intent(context, VoiceReceiver::class.java).setAction(name), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = NotificationCompat.Builder(context, BRIEF)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("TradePulse24 говори")
+            .setContentText("Спри сега или изключи гласа (известията остават).")
+            .setOngoing(true)
+            .setSilent(true)
+            .addAction(0, "Спри", action(VoiceReceiver.STOP, 7003))
+            .addAction(0, "Изключи гласа", action(VoiceReceiver.OFF, 7004))
+            .build()
+        runCatching { manager.notify(SPEAKING_ID, n) }
     }
 
     fun allowed(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||

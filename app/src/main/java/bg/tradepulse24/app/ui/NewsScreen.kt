@@ -120,8 +120,13 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
         Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Stat("Прогноза", e.forecast.ifBlank { "—" })
             Stat("Предишна", e.previous.ifBlank { "—" })
-            Stat("Резултат", e.actual ?: if (e.time <= state.now) "чака се" else "—", when (surprise?.good) { true -> Buy; false -> Sell; null -> MaterialTheme.colorScheme.onSurface })
+            val waiting = e.actual == null && e.time <= state.now
+            Stat("Резултат", e.actual ?: if (!waiting) "—" else if (state.now - e.time < 45 * 60) "чака се" else "няма данни",
+                when { surprise?.good == true -> Buy; surprise?.good == false -> Sell; waiting -> Muted; else -> MaterialTheme.colorScheme.onSurface })
         }
+        e.source?.let { Hint("Резултатът е от заглавие на $it", Muted) }
+        if (e.actual == null && e.time <= state.now && state.now - e.time >= 45 * 60 && e.impact != "holiday")
+            Hint("Безплатният календар не дава резултати. Търси се в новинарските заглавия — за тази новина не излезе такова.", Muted)
         surprise?.let { Hint(it.text + (it.z?.let { z -> " (z ${num(z, 1)})" } ?: ""), when (it.good) { true -> Buy; false -> Sell; null -> Muted }) }
         if (open) {
             if (e.explain.isNotBlank()) Text(e.explain, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))

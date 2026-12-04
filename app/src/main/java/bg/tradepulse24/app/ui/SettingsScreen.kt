@@ -81,7 +81,15 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                     Voice.Status.UNAVAILABLE -> Hint("Гласовият синтез не е наличен. Инсталирай „Speech Services by Google“ от Play Store.", Warn)
                     else -> {}
                 }
-                Toggle("Чети новите сигнали, входове и изходи", s.speakSignals) { v -> set { it.copy(speakSignals = v) } }
+                Toggle("🔊 Глас включен", s.voiceOn) { v -> set { it.copy(voiceOn = v) }; if (!v) vm.stopSpeaking() }
+                Hint(if (s.voiceOn) "Докато говори, горе на екрана и в известието има бутон „Спри“." else "Гласът е изключен изцяло. Известията остават.", Muted)
+                Toggle("Чети сигналите", s.speakSignals) { v -> set { it.copy(speakSignals = v) } }
+                if (s.speakSignals) Column(Modifier.padding(start = 16.dp)) {
+                    Toggle("нов сигнал (чакаща поръчка)", s.speakNew) { v -> set { it.copy(speakNew = v) } }
+                    Toggle("вход — поръчката е изпълнена", s.speakFills) { v -> set { it.copy(speakFills = v) } }
+                    Toggle("изход и отменена поръчка", s.speakExits) { v -> set { it.copy(speakExits = v) } }
+                    Toggle("преместен стоп", s.speakStops) { v -> set { it.copy(speakStops = v) } }
+                }
                 Toggle("Напомняй на глас преди важни новини", s.speakEvents) { v -> set { it.copy(speakEvents = v) } }
                 Toggle("Чети резултата от важните новини", s.speakResults) { v -> set { it.copy(speakResults = v) } }
                 Toggle("Чети важните заглавия (оценени от AI)", s.speakHeadlines) { v -> set { it.copy(speakHeadlines = v) } }
@@ -97,6 +105,23 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                 }
                 OutlinedButton(onClick = { vm.speak("Здравей! Това е TradePulse24. Нов сигнал за злато: покупка над 2650,5, стоп 2640, първа цел 2671.") }) { Text("🔊 Пробвай гласа") }
             }
+
+            SectionTitle("Риск и стил")
+            Panel {
+                StylePicker(s.tradeStyle) { vm.setStyle(it) }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Сметка и риск на сделка", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                if (s.balance > 0) Line("Сметка", "${money(s.balance)} ${s.accountCurrency}")
+                BalanceEditor(s.balance, s.accountCurrency) { balance, cur -> set { it.copy(balance = balance, accountCurrency = cur) } }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                    Text("Риск:", color = Muted, fontSize = 13.sp)
+                    for (p in listOf(0.25, 0.5, 1.0, 2.0)) FilterChip(kotlin.math.abs(s.riskPct - p) < 1e-9, { set { it.copy(riskPct = p) } }, label = { Text(bg.tradepulse24.engine.Speech.r(p) + "%") })
+                }
+                Hint("При всеки сигнал приложението смята лота: сметка × риск ÷ (стоп в пипсове × стойност на пипса). Пример: 5000 USD, 1% = 50 USD, стоп 20 пипса на EUR/USD → 0,25 лота. Минималната стъпка е 0,01 лота; спредът не е включен.")
+            }
+
+            SectionTitle("Обновления")
+            UpdatesPanel(state, vm)
 
             SectionTitle("Известия")
             Panel {
@@ -146,7 +171,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                 for (i in Instruments.ALL) Line(i.name, state.coverage[i.key]?.let { MarketTime.label(it + 900, state.now) } ?: "—")
                 Hint("Последна 15-минутна свещ. Вградената история стига до края на октомври 2026; новото се дърпа с твоя ключ.")
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Line("Версия", BuildConfigInfo.version(context))
+                Line("Версия", "${state.versionName} (${state.versionCode})")
                 Line("Стратегии в каталога", "${vm.catalog.entries.size} · одобрени ${vm.catalog.approved.size}")
                 Line("Каталог към", MarketTime.label(vm.catalog.dataEnd, state.now))
             }
@@ -213,5 +238,51 @@ private fun BatteryHint() {
     if (power != null && !power.isIgnoringBatteryOptimizations(context.packageName)) {
         Hint("Пестенето на батерията може да забавя фоновите проверки (особено на Samsung/Xiaomi). Разреши работа без ограничение:", Warn)
         TextButton(onClick = { runCatching { context.startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + context.packageName))) } }) { Text("Без ограничение на батерията →") }
+    }
+}
+
+@Composable
+private fun UpdatesPanel(state: UiState, vm: MainViewModel) {
+    val context = LocalContext.current
+    val u = state.updateState
+    Panel {
+        Line("Инсталирана версия", state.versionName)
+        Line("Последна в GitHub", u.latest?.name ?: "—")
+        if (u.checked > 0) Hint("Проверено: ${MarketTime.label(u.checked, state.now)} · проверява само на 6 часа", Muted)
+        u.error?.let { Hint("⚠ $it", Warn) }
+        val info = state.update
+        if (info != null) {
+            Text("Има нова версия: ${info.name}", color = Info, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+            if (info.notes.isNotBlank()) Hint(info.notes.take(400))
+            val p = state.downloading
+            if (p != null) {
+                androidx.compose.material3.LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                Hint("Сваляне… ${(p * 100).toInt()}%")
+            } else Button(onClick = { vm.installUpdate() }, modifier = Modifier.padding(top = 4.dp)) { Text("Изтегли и инсталирай") }
+            Hint("Android ще попита „Да се инсталира ли актуализацията?“. Ключовете и настройките остават.")
+        }
+        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (state.updateChecking) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+            else OutlinedButton(onClick = { vm.checkUpdate() }) { Text("Провери сега") }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        var repo by rememberSaveable(state.updateRepo) { mutableStateOf(state.updateRepo) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(repo, { repo = it.trim() }, Modifier.weight(1f), singleLine = true, label = { Text("Хранилище (собственик/име)", fontSize = 12.sp) })
+            TextButton(onClick = { vm.updateSettings { it.copy(updateRepo = repo) } }, enabled = repo != state.updateRepo) { Text("OK") }
+        }
+        Hint("Попълва се само при компилиране в GitHub. Смени го само ако преместиш проекта.")
+        Spacer(Modifier.height(8.dp))
+        Text("GitHub токен (само за частно хранилище)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        Hint("github.com → Settings → Developer settings → Fine-grained tokens → Generate. Repository access: само това хранилище. Permissions → Contents: Read-only. Нищо друго.")
+        TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/personal-access-tokens/new"))) } }) { Text("Създай токен →", fontSize = 13.sp) }
+        var token by rememberSaveable { mutableStateOf("") }
+        val saved = state.keys[Secrets.GITHUB] == true
+        OutlinedTextField(token, { token = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
+            placeholder = { Text(if (saved) "•••••••• (запазен)" else "github_pat_…") }, visualTransformation = PasswordVisualTransformation())
+        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.saveKey(Secrets.GITHUB, token); token = "" }, enabled = token.isNotBlank()) { Text("Запази") }
+            if (saved) TextButton(onClick = { vm.saveKey(Secrets.GITHUB, "") }) { Text("Изтрий", color = Sell) }
+        }
     }
 }

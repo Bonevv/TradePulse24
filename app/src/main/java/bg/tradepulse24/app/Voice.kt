@@ -89,7 +89,12 @@ class Voice(private val context: Context) {
         return out
     }
 
+    /** Расте при всяко „Спри“ — така опашката от съобщения разбира, че трябва да спре изцяло. */
+    @Volatile var stops = 0
+        private set
+
     fun stop() {
+        stops++
         tts?.stop()
         waiting.values.forEach { it.complete(Unit) }
         waiting.clear()
