@@ -23,6 +23,8 @@ data class CalendarEvent(
     val actual: String? = null,
     val titleBg: String = "",
     val explain: String = "",
+    /** Откъде е резултатът: безплатният календар не го подава, затова се взима от новинарските заглавия. */
+    val source: String? = null,
 ) {
     val high: Boolean get() = impact == "high"
     val released: Boolean get() = !actual.isNullOrBlank()
@@ -77,7 +79,7 @@ object Calendar {
         for (e in fresh) {
             val before = old[e.id]
             val (titleBg, explain) = bg[e.title] ?: ((before?.titleBg ?: "") to (before?.explain ?: ""))
-            val merged = e.copy(titleBg = titleBg, explain = explain, actual = e.actual ?: before?.actual)
+            val merged = e.copy(titleBg = titleBg, explain = explain, actual = e.actual ?: before?.actual, source = if (e.actual != null) null else before?.source)
             if (merged.released && before?.released != true) {
                 val d = diff(merged)
                 if (d != null) {
@@ -120,6 +122,69 @@ object Calendar {
         val strength = when { z == null -> ""; abs(z) >= 2 -> "силно "; abs(z) >= 1 -> "осезаемо "; else -> "леко " }
         val base = if (e.forecast.isBlank()) "спрямо предишната стойност" else "спрямо прогнозата"
         return Surprise(d, z, good, "${strength}${if (d > 0) "над" else "под"} очакванията ($base) — ${if (good) "по-добре" else "по-зле"} за ${e.currency}")
+    }
+
+    private val PERIOD = setOf("mm", "yy", "qq")
+    private val DROP = setOf("the", "in", "of", "for", "and", "sa", "nsa", "prelim", "preliminary", "flash", "final", "advance", "revised", "est", "estimate",
+        "us", "u", "s", "usa", "united", "states", "canada", "canadian", "uk", "britain", "british", "kingdom", "eurozone", "euro", "area", "ez", "japan", "japanese",
+        "australia", "australian", "aussie", "new", "zealand", "nz", "switzerland", "swiss", "change", "data", "index", "rate", "s.a")
+    private val ALIAS = listOf(
+        "non-farm" to "nonfarm", "non farm" to "nonfarm", "payrolls" to "nonfarm employment", "nfp" to "nonfarm employment",
+        "jobless claims" to "claims", "initial claims" to "claims", "unemployment claims" to "claims",
+        "consumer price index" to "cpi", "inflation rate" to "cpi", "inflation" to "cpi", "hicp" to "cpi",
+        "producer price index" to "ppi", "gross domestic product" to "gdp", "purchasing managers index" to "pmi", "purchasing managers' index" to "pmi",
+        "month over month" to "mm", "month-over-month" to "mm", "m/m" to "mm", "mom" to "mm", "monthly" to "mm",
+        "year over year" to "yy", "year-over-year" to "yy", "y/y" to "yy", "yoy" to "yy", "annual" to "yy", "annualized" to "yy",
+        "quarter over quarter" to "qq", "q/q" to "qq", "qoq" to "qq", "quarterly" to "qq",
+        "net change in employment" to "employment", "employment change" to "employment", "change in employment" to "employment",
+        "interest rate decision" to "policy", "rate decision" to "policy", "cash rate" to "policy", "bank rate" to "policy", "policy rate" to "policy",
+        "federal funds rate" to "policy", "main refinancing rate" to "policy", "overnight rate" to "policy", "official bank rate" to "policy",
+        "germany" to "german", "france" to "french", "italy" to "italian", "spain" to "spanish",
+    )
+
+    /** Думите на показателя, приведени към общ вид — за сравнение на заглавие от новина със събитие от календара. */
+    fun words(text: String): Set<String> {
+        var t = " " + text.lowercase() + " "
+        for ((a, b) in ALIAS) t = t.replace(a, " $b ")
+        return t.split(Regex("[^a-z0-9]+")).filter { it.length > 0 && it !in DROP }.toSet()
+    }
+
+    /** 0..1: колко си приличат показателят от новината и събитието; 0, ако периодите (м/м, г/г) са различни. */
+    fun similarity(eventTitle: String, indicator: String): Double {
+        val a = words(eventTitle); val b = words(indicator)
+        val pa = a intersect PERIOD; val pb = b intersect PERIOD
+        if (pa.isNotEmpty() && pb.isNotEmpty() && pa != pb) return 0.0
+        val x = a - PERIOD; val y = b - PERIOD
+        if (x.isEmpty() || y.isEmpty()) return 0.0
+        if (y.containsAll(x)) return 1.0
+        return (x intersect y).size.toDouble() / (x union y).size
+    }
+
+    /**
+     * Попълва резултатите от заглавията (FXStreet и др. публикуват „… rose to 6.9% vs 6.8% expected“).
+     * Само при същата валута, заглавие до 3 ч. след събитието и ясно съвпадение; при двама еднакво добри кандидати — нищо.
+     */
+    fun applyReleases(state: CalendarState, headlines: List<Headline>, now: Long): Pair<CalendarState, List<CalendarEvent>> {
+        val releases = headlines.filter { it.release != null }
+        if (releases.isEmpty()) return state to emptyList()
+        val history = state.history.toMutableMap()
+        val filled = ArrayList<CalendarEvent>()
+        val events = state.events.map { e ->
+            if (e.released || e.time > now || now - e.time > 12 * 3600 || e.impact == "holiday") return@map e
+            val scored = releases.filter { h -> h.release!!.currency == e.currency && h.time >= e.time - 120 && h.time <= e.time + 3 * 3600 }
+                .map { h -> h to similarity(e.title, h.release!!.indicator) }.filter { it.second >= 0.5 }.sortedByDescending { it.second }
+            val best = scored.firstOrNull() ?: return@map e
+            // Други събития по-добре ли пасват на същото заглавие? Тогава то не е за това събитие.
+            val rival = state.events.any { o -> o.id != e.id && o.currency == e.currency && kotlin.math.abs(o.time - e.time) <= 3600 && similarity(o.title, best.first.release!!.indicator) > best.second }
+            if (rival) return@map e
+            val sameScore = scored.drop(1).any { it.second == best.second && it.first.release!!.actual != best.first.release!!.actual }
+            if (sameScore) return@map e
+            val out = e.copy(actual = best.first.release!!.actual, source = best.first.source)
+            diff(out)?.let { d -> val k = e.currency + "|" + e.title; history[k] = ((history[k] ?: emptyList()) + d).takeLast(36) }
+            filled.add(out)
+            out
+        }
+        return state.copy(events = events, history = history) to filled
     }
 
     fun load(file: File): CalendarState = runCatching { JSON.decodeFromString(CalendarState.serializer(), file.readText()) }.getOrDefault(CalendarState())

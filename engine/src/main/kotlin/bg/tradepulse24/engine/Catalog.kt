@@ -63,17 +63,20 @@ data class Catalog(
             .groupBy({ it.first }, { it.second }).mapValues { (_, v) -> v.distinct().sorted() }
 
     /** Всички одобрени от честния тест, без двойници (различни имена, еднакви сделки), подредени по сила спрямо случайните входове. */
-    fun ranked(): List<String> {
+    fun ranked(style: String = "all"): List<String> {
         val seen = HashSet<String>()
         return approved.filter { key ->
             val (id, pair) = key.split('|')
             val e = eval(id, pair) ?: return@filter false
-            seen.add("$pair|${e.trades}|${e.avgR}|${e.winRate}|${e.profitFactor}")
+            styleOk(id, style) && seen.add("$pair|${e.trades}|${e.avgR}|${e.winRate}|${e.profitFactor}")
         }.sortedWith(compareBy({ if (status(it) == "suitable") 0 else 1 }, { -(evalOf(it)?.bench?.z ?: 0.0) }))
     }
 
-    /** По подразбиране — най-силните 15, за да не залива с сигнали. Останалите се включват от „Стратегии“. */
-    fun defaults(limit: Int = 15): List<String> = ranked().take(limit)
+    /** По подразбиране — най-силните 15 за избрания стил, за да не залива със сигнали. */
+    fun defaults(limit: Int = 15, style: String = "all"): List<String> = ranked(style).take(limit)
+
+    /** "day" — дневна търговия, "swing" — суинг (дни до седмици), "all" — и двете. */
+    fun styleOk(id: String, style: String): Boolean = style == "all" || (byId[id.substringBefore('|')]?.style ?: "day") == style
 
     fun evalOf(key: String): PairEval? = key.split('|').takeIf { it.size == 2 }?.let { eval(it[0], it[1]) }
     private fun status(key: String) = evalOf(key)?.status ?: ""

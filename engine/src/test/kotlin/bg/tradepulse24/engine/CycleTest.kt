@@ -55,12 +55,15 @@ class CycleTest {
         val e1 = SignalDiff.events(emptyList(), listOf(base), 2000)
         assertTrue(e1.single() is SignalEvent.New)
         assertTrue("стар сигнал не се обявява", SignalDiff.events(emptyList(), listOf(base), 1000 + 4 * 3600).isEmpty())
-        val open = base.copy(status = "open", dir = 1, fillPrice = 1.1, stop = 1.09)
+        val open = base.copy(status = "open", dir = 1, fillPrice = 1.1, fillTime = 2500, stop = 1.09)
         assertTrue(SignalDiff.events(listOf(base), listOf(open), 3000).single() is SignalEvent.Filled)
         val moved = open.copy(stop = 1.1)
         assertTrue(SignalDiff.events(listOf(open), listOf(moved), 3000).single() is SignalEvent.StopMoved)
-        val closed = moved.copy(status = "closed", r = 1.5, reason = "tp2")
+        val closed = moved.copy(status = "closed", r = 1.5, reason = "tp2", exitTime = 2900)
         val t = Speech.event(SignalDiff.events(listOf(moved), listOf(closed), 3000).single(), 3000)
         assertTrue(t.speech, t.speech.contains("плюс 1,5 R") && t.speech.contains("втора цел"))
+        // Стар изход (след пауза или първо наваксване на цените) не се обявява.
+        assertTrue(SignalDiff.events(listOf(moved), listOf(closed.copy(exitTime = 100)), 3000 + 3 * 3600).isEmpty())
+        assertTrue(SignalDiff.events(listOf(base), listOf(open.copy(fillTime = 100)), 3000 + 3 * 3600).isEmpty())
     }
 }

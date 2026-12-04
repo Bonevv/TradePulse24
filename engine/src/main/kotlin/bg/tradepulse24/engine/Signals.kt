@@ -70,14 +70,19 @@ sealed class SignalEvent(val signal: Signal) {
 }
 
 object SignalDiff {
-    /** Новите сигнали се обявяват само ако са от последните 3 часа — без стари модели след дълга пауза. */
-    fun events(previous: List<Signal>, current: List<Signal>, now: Long, freshSeconds: Long = 3 * 3600): List<SignalEvent> {
+    /**
+     * Новите сигнали се обявяват само ако са от последните 3 часа, а входове, изходи и отмени — ако са станали в последните 2 часа.
+     * Така след пауза (телефон без мрежа, първо пускане) не се изреждат стари сделки.
+     */
+    fun events(previous: List<Signal>, current: List<Signal>, now: Long, freshSeconds: Long = 3 * 3600, recentSeconds: Long = 2 * 3600): List<SignalEvent> {
         val before = previous.associateBy { it.id }
+        fun recent(t: Long?) = t != null && now - t <= recentSeconds
         val out = ArrayList<SignalEvent>()
         for (s in current) {
             val old = before[s.id]
             if (old == null) {
-                if (s.current && now - s.signalTime <= freshSeconds) out.add(if (s.status == "open") SignalEvent.Filled(s) else SignalEvent.New(s))
+                if (s.status == "pending" && now - s.signalTime <= freshSeconds) out.add(SignalEvent.New(s))
+                else if (s.status == "open" && recent(s.fillTime)) out.add(SignalEvent.Filled(s))
                 continue
             }
             if (old.status == s.status) {
@@ -86,9 +91,9 @@ object SignalDiff {
                 continue
             }
             when (s.status) {
-                "open" -> out.add(SignalEvent.Filled(s))
-                "closed" -> if (old.status == "open") out.add(SignalEvent.Closed(s))
-                "cancelled" -> if (old.status == "pending") out.add(SignalEvent.Cancelled(s))
+                "open" -> if (recent(s.fillTime)) out.add(SignalEvent.Filled(s))
+                "closed" -> if (old.status == "open" && recent(s.exitTime)) out.add(SignalEvent.Closed(s))
+                "cancelled" -> if (old.status == "pending" && recent(s.exitTime ?: now)) out.add(SignalEvent.Cancelled(s))
             }
         }
         return out

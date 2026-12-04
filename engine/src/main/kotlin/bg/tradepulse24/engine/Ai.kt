@@ -203,7 +203,10 @@ object Prompts {
     fun headlines() = "Обработваш заглавия на финансови новини за трейдър, който търгува EUR/USD, GBP/USD, USD/JPY, AUD/USD, USD/CHF, USD/CAD, NZD/USD и злато. " +
         "За всяко заглавие върни: превод на естествен български (bg), важност за тези пазари (impact: high, medium или low — high само за решения и изказвания на централни банки, " +
         "ключови данни, геополитически шокове, тарифи), тон по валута (tone: обект валута→1 за подкрепа, -1 за натиск; само ако е ясно; използвай USD, EUR, GBP, JPY, CHF, CAD, AUD, NZD, XAU) " +
-        "и едно кратко изречение защо (why). Не измисляй факти извън заглавието. Върни само JSON: {\"items\":[{\"i\":0,\"bg\":\"...\",\"impact\":\"low\",\"tone\":{},\"why\":\"...\"}]}"
+        "и едно кратко изречение защо (why). Ако заглавието съобщава ОБЯВЕН резултат на икономически показател (напр. \"Canada Employment Change rose to 50.2K vs 5K expected\"), " +
+        "добави release: {currency: валутата на държавата, indicator: името на показателя на английски без държавата, actual: обявената стойност с мярката като 50.2K или 2.4%, forecast: очакваната или null}. " +
+        "Без release, ако няма обявено число. Не измисляй факти извън заглавието. " +
+        "Върни само JSON: {\"items\":[{\"i\":0,\"bg\":\"...\",\"impact\":\"low\",\"tone\":{},\"why\":\"...\",\"release\":null}]}"
 }
 
 object AiContext {
@@ -257,7 +260,12 @@ object AiContext {
                 val n = (v as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toInt() ?: return@mapNotNull null
                 if (k.uppercase() in Instruments.CURRENCIES + "XAU" && n != 0) k.uppercase() to n.coerceIn(-1, 1) else null
             }?.toMap() ?: emptyMap()
-            out[i] = { copy(titleBg = bg, impact = impact, tone = tone, why = why, currencies = (currencies + tone.keys).distinct()) }
+            val release = (o["release"] as? JsonObject)?.let { r ->
+                fun str(k: String) = (r[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                val cur = str("currency")?.uppercase(); val ind = str("indicator"); val act = str("actual")
+                if (cur != null && cur in Instruments.CURRENCIES && ind != null && act != null && Regex("\\d").containsMatchIn(act)) Release(cur, ind, act.replace(" ", ""), str("forecast")) else null
+            }
+            out[i] = { copy(titleBg = bg, impact = impact, tone = tone, why = why, currencies = (currencies + tone.keys).distinct(), release = release ?: this.release) }
         }
         return out
     }

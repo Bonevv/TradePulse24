@@ -13,8 +13,17 @@ data class Keys(val tiingo: String = "", val twelve: String = "", val groq: Stri
 data class Settings(
     /** Следени комбинации "стратегия-графика|инструмент". null = препоръчаните от честния тест. */
     val selected: Set<String>? = null,
+    /** Стил на търговия: "day" (дневна), "swing" (суинг) или "all" (и двете). */
+    val tradeStyle: String = "all",
     val notifySignals: Boolean = true,
+    /** Главният ключ за всички гласови съобщения. */
+    val voiceOn: Boolean = true,
     val speakSignals: Boolean = true,
+    val speakNew: Boolean = true,
+    val speakFills: Boolean = true,
+    /** Приключени и отменени сделки — по подразбиране само известие, без глас. */
+    val speakExits: Boolean = false,
+    val speakStops: Boolean = false,
     val notifyEvents: Boolean = true,
     val speakEvents: Boolean = true,
     /** Колко минути преди важна новина да напомня. 0 = без напомняне. */
@@ -37,8 +46,23 @@ data class Settings(
     val aiOrder: List<String> = listOf(AiClient.GROQ, AiClient.GEMINI),
     val groqModel: String = "",
     val geminiModel: String = "",
+    /** Управление на риска: сметка, валута на сметката и риск на сделка в %. 0 = не е въведена. */
+    val balance: Double = 0.0,
+    val accountCurrency: String = "USD",
+    val riskPct: Double = 1.0,
+    /** Хранилище в GitHub за обновления ("собственик/име"); празно = това, от което е компилирано. */
+    val updateRepo: String = "",
 ) {
-    fun selection(catalog: Catalog): Set<String> = selected ?: catalog.defaults().toSet()
+    fun speaks(e: SignalEvent): Boolean = voiceOn && speakSignals && when (e) {
+        is SignalEvent.New -> speakNew
+        is SignalEvent.Filled -> speakFills
+        is SignalEvent.Closed, is SignalEvent.Cancelled -> speakExits
+        is SignalEvent.StopMoved -> speakStops
+    }
+
+    /** Следените комбинации, само от избрания стил. */
+    fun selection(catalog: Catalog): Set<String> =
+        (selected ?: catalog.defaults(style = tradeStyle).toSet()).filter { catalog.styleOk(it.substringBefore('|'), tradeStyle) }.toSet()
 
     fun quiet(now: Long): Boolean {
         if (quietFrom == quietTo) return false

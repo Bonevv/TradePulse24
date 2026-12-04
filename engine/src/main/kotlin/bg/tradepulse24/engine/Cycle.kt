@@ -55,6 +55,7 @@ class AppFiles(val root: File) {
     val ai = File(root, "ai.json")
     val chat = File(root, "chat.json")
     val settings = File(root, "settings.json")
+    val update = File(root, "update.json")
     val store = PriceStore(root)
 
     init { root.mkdirs() }
@@ -65,6 +66,8 @@ class AppFiles(val root: File) {
     fun calendar(): CalendarState = Calendar.load(calendar)
     fun headlines(): HeadlineState = Rss.load(headlines)
     fun settings(): Settings = Settings.load(settings)
+    fun update(): UpdateState = runCatching { JSON.decodeFromString(UpdateState.serializer(), update.readText()) }.getOrDefault(UpdateState())
+    fun saveUpdate(state: UpdateState) = writeAtomic(update, JSON.encodeToString(UpdateState.serializer(), state))
     fun chat(): List<ChatMessage> = runCatching { JSON.decodeFromString(ListSerializer(ChatMessage.serializer()), chat.readText()) }.getOrDefault(emptyList())
     fun saveChat(list: List<ChatMessage>) = writeAtomic(chat, JSON.encodeToString(ListSerializer(ChatMessage.serializer()), list.takeLast(40)))
 }
@@ -123,10 +126,11 @@ class Cycle(
                 errors.addAll(run.errors.take(3))
                 count = run.signals.count { it.current }
                 if (previous != null) {
-                    for (e in SignalDiff.events(previous.signals, run.signals, now)) {
-                        val t = Speech.event(e, now)
-                        val suffix = when (e) { is SignalEvent.StopMoved -> "stop:" + e.to; else -> e.javaClass.simpleName.lowercase() }
-                        announce(Announcement("sig:${e.signal.id}:$suffix", "signal", now, t.title, t.body, t.speech, settings.speakSignals, settings.notifySignals, e.signal.pair))
+                    val quotes = files.store.state().quotes.mapValues { it.value.price }
+                    for ((a, keys) in SignalNews.build(previous.signals, run.signals, now, settings, quotes) { state.announced.containsKey(it) }) {
+                        announce(a)
+                        // Всяко събитие от групата се помни поотделно, за да не се повтори в следващ цикъл.
+                        state = state.copy(announced = state.announced + keys.associateWith { now })
                     }
                 }
                 state = state.copy(signalsAt = now, selectionHash = hash)
@@ -137,10 +141,9 @@ class Cycle(
             writeAtomic(files.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now)))
         }
 
-        // 3. Календар (ForexFactory, веднъж на час; по-често около току-що излезли важни данни)
+        // 3. Календар (ForexFactory, веднъж на час). Безплатният календар няма резултати — те идват от заглавията (стъпка 5).
         var calendar = files.calendar()
-        val waiting = calendar.events.any { it.time in (now - 3600)..(now - 60) && it.impact != "low" && !it.released }
-        val calendarDue = now - calendar.attempt >= 3600 || (force && now - calendar.attempt >= 300) || (waiting && now - calendar.attempt >= 600)
+        val calendarDue = now - calendar.attempt >= 3600 || (force && now - calendar.attempt >= 300)
         if (calendarDue) {
             calendar = try {
                 val response = http.get(Calendar.URL, emptyMap(), 20_000)
@@ -154,22 +157,12 @@ class Cycle(
             Calendar.save(files.calendar, calendar)
         }
         val firstCalendar = calendar.updated == now && state.lastRun == 0L
-        for (e in calendar.events) {
-            if (e.currency !in Instruments.CURRENCIES || !settings.impactOk(e.impact)) continue
-            val ahead = e.time - now
-            if (settings.notifyEvents && settings.eventMinutes > 0 && ahead > 0 && ahead <= settings.eventMinutes * 60 + 450) {
-                val t = Speech.reminder(e, now)
-                announce(Announcement("remind:${e.id}", "event", now, t.title, t.body, t.speech, settings.speakEvents, true))
-            }
-            if (e.released && now - e.time in 0..(45 * 60) && !firstCalendar) {
-                val t = Speech.result(e, Calendar.surprise(e, calendar.history))
-                announce(Announcement("result:${e.id}", "result", now, t.title, t.body, t.speech, settings.speakResults, settings.notifyEvents))
-            }
-        }
+        // Около току-що излязла важна новина заглавията се проверяват на 5 минути, за да хванем резултата.
+        val hot = calendar.events.any { it.time in (now - 90 * 60)..now && (it.impact == "high" || it.impact == "medium") && !it.released && it.currency in Instruments.CURRENCIES }
 
         // 4. Заглавия (RSS на 30 мин)
         var headlines = files.headlines()
-        if (now - state.rssAt >= 1800 || (force && now - state.rssAt >= 300)) {
+        if (now - state.rssAt >= (if (hot) 300 else 1800) || (force && now - state.rssAt >= 300)) {
             val status = headlines.status.toMutableMap()
             var merged = headlines.items
             for (feed in settings.feeds.filter { it.enabled }) {
@@ -189,7 +182,7 @@ class Cycle(
         }
 
         // 5. AI превод и важност на заглавията
-        if (keys.hasAi && settings.headlineAi && (now - state.aiHeadlinesAt >= 1200 || force)) {
+        if (keys.hasAi && settings.headlineAi && (now - state.aiHeadlinesAt >= (if (hot) 240 else 1200) || force)) {
             val todo = headlines.items.filter { it.titleBg == null && it.time >= now - 12 * 3600 }.take(20)
             if (todo.isNotEmpty()) {
                 try {
@@ -205,11 +198,27 @@ class Cycle(
             }
             state = state.copy(aiHeadlinesAt = now)
         }
+        // Резултати от заглавията → календара.
+        val (withResults, filled) = Calendar.applyReleases(calendar, headlines.items, now)
+        if (filled.isNotEmpty()) { calendar = withResults; Calendar.save(files.calendar, calendar) }
+        for (e in calendar.events) {
+            if (e.currency !in Instruments.CURRENCIES || !settings.impactOk(e.impact)) continue
+            val ahead = e.time - now
+            if (settings.notifyEvents && settings.eventMinutes > 0 && ahead > 0 && ahead <= settings.eventMinutes * 60 + 450) {
+                val t = Speech.reminder(e, now)
+                announce(Announcement("remind:${e.id}", "event", now, t.title, t.body, t.speech, settings.voiceOn && settings.speakEvents, true))
+            }
+            if (e.released && now - e.time in 0..(3 * 3600) && !firstCalendar) {
+                val t = Speech.result(e, Calendar.surprise(e, calendar.history))
+                announce(Announcement("result:${e.id}", "result", now, t.title, t.body + (e.source?.let { " · от $it" } ?: ""), t.speech, settings.voiceOn && settings.speakResults, settings.notifyEvents))
+            }
+        }
+
         val watched = pairs.flatMap { Instruments.get(it)?.currencies.orEmpty() }.toSet() + (if ("XAUUSD" in pairs) setOf("XAU") else emptySet())
         headlines.items.filter { it.impact == "high" && now - it.time <= 2 * 3600 && it.currencies.any { c -> c in watched || watched.isEmpty() } }
             .take(2).forEach { h ->
                 val t = Speech.headline(h)
-                announce(Announcement("news:${h.id}", "headline", now, t.title, t.body, t.speech, settings.speakHeadlines, true, link = h.link))
+                announce(Announcement("news:${h.id}", "headline", now, t.title, t.body, t.speech, settings.voiceOn && settings.speakHeadlines, true, link = h.link))
             }
 
         // 6. Сутрешен обзор (делнични дни)
@@ -219,7 +228,7 @@ class Cycle(
         if (keys.hasAi && settings.briefAuto && weekday && local.hour in settings.briefHour until settings.briefHour + 4 && state.briefDay != today) {
             val brief = brief(now)
             state = state.copy(briefDay = today)
-            if (brief.error == null) announce(Announcement("brief:$today", "brief", now, "Сутрешен обзор", brief.text, brief.text, settings.briefSpeak, true))
+            if (brief.error == null) announce(Announcement("brief:$today", "brief", now, "Сутрешен обзор", brief.text, brief.text, settings.voiceOn && settings.briefSpeak, true))
             else errors.add("Обзор: " + brief.error)
         }
 
@@ -267,4 +276,30 @@ class Assistant(private val files: AppFiles, http: Http, keys: Keys) {
     fun clear() = files.saveChat(emptyList())
 
     fun check(provider: String, now: Long): String = ai.check(provider, now)
+}
+
+/** Съобщенията за сигналите: събитията се групират по инструмент; към входовете се добавя „може ли още“ и лотът. */
+object SignalNews {
+    fun key(e: SignalEvent) = "sig:${e.signal.id}:" + when (e) { is SignalEvent.StopMoved -> "stop:" + e.to; else -> e.javaClass.simpleName.lowercase() }
+
+    fun extra(sig: Signal, now: Long, settings: Settings, quotes: Map<String, Double>): String {
+        val advice = if (sig.status == "open") Entry.advice(sig, quotes[sig.pair], now) else null
+        if (advice != null && advice.tone < 0) return advice.headline
+        val entry = if (sig.status == "open") advice?.level ?: sig.fillPrice else sig.orders.firstOrNull()?.entry
+        val stop = if (sig.status == "open") sig.stop ?: sig.stop0 else sig.orders.firstOrNull()?.stop
+        val size = if (settings.balance <= 0 || entry == null || stop == null) ""
+            else Speech.sizing(Risk.size(sig.pair, entry, stop, settings.balance, settings.riskPct, settings.accountCurrency) { quotes[it] }, settings.riskPct)
+        return listOfNotNull(advice?.headline, size.takeIf { it.isNotBlank() }).joinToString(". ")
+    }
+
+    /** Двойки (съобщение, ключовете на събитията в него). seen — вече обявените ключове. */
+    fun build(previous: List<Signal>, current: List<Signal>, now: Long, settings: Settings, quotes: Map<String, Double>, seen: (String) -> Boolean): List<Pair<Announcement, List<String>>> {
+        val fresh = SignalDiff.events(previous, current, now).filter { !seen(key(it)) }
+        return fresh.groupBy { it.signal.pair }.map { (pair, list) ->
+            val speak = list.any { settings.speaks(it) }
+            val t = if (list.size == 1) Speech.event(list[0], now, extra(list[0].signal, now, settings, quotes)).let { if (speak) it else it.copy(speech = "") }
+                else Speech.group(list, now, { extra(it, now, settings, quotes) }) { settings.speaks(it) }
+            Announcement(if (list.size == 1) key(list[0]) else "grp:$pair:$now", "signal", now, t.title, t.body, t.speech, speak && t.speech.isNotBlank(), settings.notifySignals, pair) to list.map { key(it) }
+        }
+    }
 }

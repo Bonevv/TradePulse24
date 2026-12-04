@@ -38,19 +38,21 @@ object Speech {
 
     data class Text(val title: String, val body: String, val speech: String)
 
-    fun event(e: SignalEvent, now: Long): Text {
+    /** extra — например „Лот 0,15 при риск 1%“, добавя се към новите сигнали и входовете. */
+    fun event(e: SignalEvent, now: Long, extra: String = ""): Text {
         val s = e.signal
         val name = s.pairName.ifEmpty { s.pair }
         val tail = "${s.strategyName}, ${s.tfLabel}"
+        val add = if (extra.isBlank()) "" else " $extra."
         return when (e) {
             is SignalEvent.New -> {
                 val orders = s.orders.joinToString("; ") { o -> "${orderWord(o.type, o.dir)} ${price(o.entry, s.pair)}, стоп ${price(o.stop, s.pair)}, цел ${price(o.tp1, s.pair)}" }
                 val spoken = s.orders.joinToString(". ") { o -> "${orderWord(o.type, o.dir)} ${price(o.entry, s.pair)}, стоп ${price(o.stop, s.pair)}, първа цел ${price(o.tp1, s.pair)}" }
                 val valid = s.validUntil?.let { " Валидна до ${MarketTime.label(it, now)}." } ?: ""
-                Text("Нов сигнал · $name", "$orders · $tail.$valid", "Нов сигнал за $name. $spoken. Стратегия $tail.$valid")
+                Text("Нов сигнал · $name", "$orders · $tail.$valid$add", "Нов сигнал за $name. $spoken. Стратегия $tail.$valid$add")
             }
-            is SignalEvent.Filled -> Text("Вход · $name", "${dirWord(s.direction)} на ${price(s.fillPrice, s.pair)}, стоп ${price(s.stop, s.pair)}, цел ${price(s.tp1, s.pair)} · $tail",
-                "Поръчката за $name е изпълнена. ${dirWord(s.direction).replaceFirstChar { it.uppercase() }} на ${price(s.fillPrice, s.pair)}. Стоп ${price(s.stop, s.pair)}, първа цел ${price(s.tp1, s.pair)}.")
+            is SignalEvent.Filled -> Text("Вход · $name", "${dirWord(s.direction)} на ${price(s.fillPrice, s.pair)}, стоп ${price(s.stop, s.pair)}, цел ${price(s.tp1, s.pair)} · $tail$add",
+                "Поръчката за $name е изпълнена. ${dirWord(s.direction).replaceFirstChar { it.uppercase() }} на ${price(s.fillPrice, s.pair)}. Стоп ${price(s.stop, s.pair)}, първа цел ${price(s.tp1, s.pair)}.$add")
             is SignalEvent.Closed -> {
                 val res = s.r?.let { (if (it >= 0) "+" else "") + r(it) + "R" } ?: ""
                 Text("Изход · $name $res", "Затворена: ${reason(s.reason)} · $tail",
@@ -60,6 +62,35 @@ object Speech {
             is SignalEvent.StopMoved -> Text("Нов стоп · $name", "Стопът е преместен от ${price(e.from, s.pair)} на ${price(e.to, s.pair)} · $tail",
                 "Стопът за $name е преместен на ${price(e.to, s.pair)}.")
         }
+    }
+
+    private fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
+
+    /** Няколко събития за един инструмент в едно съобщение. speak решава кои части да се изговорят. */
+    fun group(events: List<SignalEvent>, now: Long, extra: (Signal) -> String, speak: (SignalEvent) -> Boolean): Text {
+        val first = events.first().signal
+        val name = first.pairName.ifEmpty { first.pair }
+        val news = events.filterIsInstance<SignalEvent.New>()
+        val buys = news.count { it.signal.direction > 0 }; val sells = news.count { it.signal.direction < 0 }; val both = news.size - buys - sells
+        val parts = ArrayList<String>()
+        if (news.isNotEmpty()) parts.add(count(news.size, "нов сигнал", "нови сигнала") + listOfNotNull(
+            buys.takeIf { it > 0 }?.let { "$it за покупка" }, sells.takeIf { it > 0 }?.let { "$it за продажба" }, both.takeIf { it > 0 }?.let { "$it в двете посоки" }).joinToString(", ", " (", ")"))
+        val others = events.size - news.size
+        if (others > 0) parts.add(count(others, "промяна", "промени"))
+        val title = "$name · " + parts.joinToString(" · ")
+        val body = events.joinToString("\n") { e -> "• " + event(e, now, extra(e.signal)).body }
+        val conflict = buys > 0 && sells > 0
+        val spoken = events.filter(speak).joinToString(" ") { e -> event(e, now, extra(e.signal)).speech.replace("Нов сигнал за $name.", "Нов сигнал.").replace(" за $name", "") }
+        val intro = "$name: " + parts.joinToString(" и ") + "." + if (conflict) " Внимание: сигналите са в различни посоки." else ""
+        return Text(title, (if (conflict) "⚠ Сигнали в различни посоки\n" else "") + body, if (spoken.isBlank()) "" else "$intro $spoken")
+    }
+
+    fun sizing(z: Sizing?, riskPct: Double): String {
+        if (z == null) return ""
+        val lots = BigDecimal(z.lots).setScale(2, RoundingMode.HALF_UP).toPlainString().replace('.', ',')
+        val money = BigDecimal(z.actualRisk).setScale(0, RoundingMode.HALF_UP).toPlainString()
+        return if (z.tooSmall) "Внимание: дори 0,01 лота рискува $money ${z.currency}, повече от ${r(riskPct)}%"
+        else "Лот $lots при риск ${r(riskPct)}% ($money ${z.currency})"
     }
 
     private fun eventName(e: CalendarEvent) = e.titleBg.ifEmpty { e.title }

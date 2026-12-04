@@ -10,6 +10,10 @@ import java.util.Locale
 @Serializable
 data class Feed(val id: String, val name: String, val url: String, val enabled: Boolean = true, val currencies: List<String> = emptyList())
 
+/** Обявен резултат на икономически показател, разпознат в заглавие. */
+@Serializable
+data class Release(val currency: String, val indicator: String, val actual: String, val forecast: String? = null)
+
 @Serializable
 data class Headline(
     val id: String,
@@ -25,6 +29,7 @@ data class Headline(
     val impact: String? = null,
     val tone: Map<String, Int> = emptyMap(),
     val why: String? = null,
+    val release: Release? = null,
 )
 
 @Serializable
@@ -66,6 +71,45 @@ object Feeds {
     fun pairsFor(currencies: Collection<String>): List<String> = Instruments.ALL.filter { inst ->
         inst.currencies.any { it in currencies } || (inst.key == "XAUUSD" && "XAU" in currencies)
     }.map { it.key }
+}
+
+/** Разпознава заглавия с обявени данни и без AI, напр. "Canada Unemployment Rate rose to 6.9% in November vs. 6.8% expected". */
+object Releases {
+    private val COUNTRY = listOf(
+        "USD" to "US|U\\.S\\.|United States|American", "CAD" to "Canada|Canadian", "GBP" to "UK|U\\.K\\.|United Kingdom|Britain|British",
+        "EUR" to "Eurozone|Euro area|Euro Zone|EMU|Germany|German|France|French|Italy|Italian|Spain|Spanish", "JPY" to "Japan|Japanese|Tokyo",
+        "AUD" to "Australia|Australian", "NZD" to "New Zealand|NZ", "CHF" to "Switzerland|Swiss",
+    ).map { (c, p) -> c to Regex("^(?:$p)\\b\\s*'?s?\\s*", RegexOption.IGNORE_CASE) }
+    private const val VERBS = "rise|rises|rose|fall|falls|fell|increase|increased|increases|decrease|decreased|decreases|climb|climbed|climbs|drop|dropped|drops|" +
+        "decline|declined|declines|ease|eased|eases|come in|came in|comes in|arrive|arrived|arrives|remain|remained|remains|stand|stood|stands|" +
+        "tick up|ticked up|ticks up|tick down|ticked down|ticks down|jump|jumped|jumps|plunge|plunged|plunges|surge|surged|surges|" +
+        "edge up|edged up|edges up|edge down|edged down|edges down|grow|grew|grows|expand|expanded|expands|contract|contracted|contracts|" +
+        "improve|improved|improves|slow|slowed|slows|accelerate|accelerated|accelerates|register|registered|registers|print|printed|prints|" +
+        "hold steady|held steady|holds steady|steady|unchanged|beat|beats|miss|misses|missed|hit|hits|reach|reached|reaches"
+    /** Глагол („rises to“, „came in at“) или двоеточие („Employment Change: 25.3K“) между показателя и стойността. */
+    private val VERB = Regex("\\s*:\\s+|\\s+(?:$VERBS)\\b(?:\\s+(?:by|to|at|on))?\\s+", RegexOption.IGNORE_CASE)
+    private val VALUE = Regex("^(-?\\d+(?:[.,]\\d+)?)\\s*(%|K|M|B|T|million|billion|thousand)?", RegexOption.IGNORE_CASE)
+    private const val V = "(-?\\d+(?:[.,]\\d+)?\\s*(?:%|K|M|B|T)?)"
+    private val EXPECT = listOf(
+        "(?:vs\\.?|versus|against|than)\\s+(?:the\\s+)?(?:expected|expectations|forecast|consensus|estimates?)?\\s*(?:of\\s+)?\\(?$V",
+        "(?:above|below|beating|missing|matching|in line with|meeting|short of)\\s+(?:the\\s+)?(?:market\\s+)?(?:expectations|forecasts?|consensus|estimates?)\\s*(?:of\\s+)?\\(?$V",
+        "$V\\)?\\s+(?:expected|forecast|consensus)",
+        "(?:expected|forecast|consensus|estimates?)\\s*(?:of|at|:)?\\s*\\(?$V",
+    ).map { Regex(it, RegexOption.IGNORE_CASE) }
+
+    fun fromTitle(title: String): Release? {
+        if (!Regex("expect|forecast|consensus|estimate|vs\\.?\\s|versus", RegexOption.IGNORE_CASE).containsMatchIn(title)) return null
+        val (currency, prefix) = COUNTRY.firstNotNullOfOrNull { (c, r) -> r.find(title)?.let { c to it } } ?: return null
+        val rest = title.substring(prefix.range.last + 1).trimStart(':', '-', '–', ' ')
+        val verb = VERB.find(rest) ?: return null
+        val indicator = rest.substring(0, verb.range.first).trim().trimEnd(':', ',')
+        if (indicator.isEmpty() || indicator.length > 80) return null
+        val v = VALUE.find(rest.substring(verb.range.last + 1)) ?: return null
+        val unit = when (v.groupValues[2].lowercase()) { "thousand" -> "K"; "million" -> "M"; "billion" -> "B"; else -> v.groupValues[2].uppercase() }
+        val after = rest.substring(verb.range.last + 1 + v.range.last + 1)
+        val expected = EXPECT.firstNotNullOfOrNull { it.find(after)?.groupValues?.get(1) }?.replace(" ", "")
+        return Release(currency, indicator, v.groupValues[1].replace(',', '.') + unit, expected)
+    }
 }
 
 /** Прост и търпелив четец на RSS 2.0 и Atom — без зависимост от платформата. */
@@ -120,7 +164,7 @@ object Rss {
             val t = time(tag(b, "pubDate", "published", "updated", "dc:date")) ?: now
             val summary = clean(tag(b, "description", "summary", "content") ?: "").take(400)
             val id = Calendar.id(title.lowercase(), feed.id, 0)
-            Headline(id, feed.id, source, title, link, minOf(t, now), summary, Feeds.tag("$title $summary", feed.currencies))
+            Headline(id, feed.id, source, title, link, minOf(t, now), summary, Feeds.tag("$title $summary", feed.currencies), release = Releases.fromTitle(title))
         }
     }
 
