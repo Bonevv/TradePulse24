@@ -1,0 +1,66 @@
+package bg.tradepulse24.engine
+
+import kotlinx.coroutines.runBlocking
+import org.junit.AfterClass
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Test
+import java.nio.file.Files
+
+class EngineTest {
+    companion object {
+        lateinit var engine: SignalEngine
+        val catalog = Catalog.load()
+
+        @BeforeClass @JvmStatic fun start() = runBlocking {
+            val t = System.currentTimeMillis()
+            engine = SignalEngine.create()
+            println("Зареждане на двигателя: ${System.currentTimeMillis() - t} ms")
+        }
+
+        @AfterClass @JvmStatic fun stop() = engine.close()
+    }
+
+    @Test fun info() = runBlocking {
+        val info = engine.info()
+        assertTrue(info, info.contains("mobile-1.0") && info.contains("XAUUSD"))
+    }
+
+    @Test fun catalogIsHonest() {
+        assertTrue(catalog.entries.size > 100)
+        assertTrue("има одобрени комбинации", catalog.approved.isNotEmpty())
+        for (key in catalog.approved) {
+            val (id, pair) = key.split('|')
+            val e = catalog.eval(id, pair)!!
+            assertTrue("$key е одобрена само над случайните входове", (e.bench?.z ?: 0.0) >= 1.65)
+            assertTrue("$key печели и след стрес на разходите", (e.stressR ?: -1.0) > 0)
+        }
+        for (key in catalog.defaults()) assertTrue(key in catalog.approved)
+    }
+
+    @Test fun signalsOnSeedHistory() = runBlocking {
+        val dir = Files.createTempDirectory("tp").toFile()
+        val store = PriceStore(dir)
+        val items = catalog.items(catalog.defaults())
+        val now = store.bars("EURUSD", "M15").last().time + 900
+        val t = System.currentTimeMillis()
+        val run = engine.run(now, store, items)
+        val ms = System.currentTimeMillis() - t
+        println("Сигнали за ${items.values.sumOf { it.size }} комбинации: ${run.signals.size} (${run.signals.count { it.current }} активни) за $ms ms; грешки: ${run.errors}")
+        assertEquals(emptyList<String>(), run.errors)
+        assertTrue(run.signals.all { it.pair in Instruments.KEYS && it.signalTime <= now })
+        for (s in run.signals.filter { it.status == "pending" }) assertTrue(s.id, s.orders.isNotEmpty() && s.orders.all { it.stop != null && it.entry != null })
+        for (s in run.signals.filter { it.status == "open" }) assertTrue(s.id, s.fillPrice != null && s.stop != null)
+        // Повторното изчисление със същите данни дава същия резултат.
+        val again = engine.run(now, store, items)
+        assertEquals(run.signals.map { it.id to it.status }, again.signals.map { it.id to it.status })
+        dir.deleteRecursively(); Unit
+    }
+
+    @Test fun translatesCalendarTitles() = runBlocking {
+        val out = engine.translate(listOf("Non-Farm Employment Change", "BOC Monetary Policy Report"))
+        assertEquals(2, out.size)
+        assertTrue(out[1].second, out[1].second.contains("Канада"))
+    }
+}

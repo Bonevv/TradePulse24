@@ -1,0 +1,148 @@
+package bg.tradepulse24.app
+
+import android.Manifest
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import bg.tradepulse24.engine.Announcement
+import bg.tradepulse24.engine.AppFiles
+import bg.tradepulse24.engine.Catalog
+import bg.tradepulse24.engine.Cycle
+import bg.tradepulse24.engine.CycleReport
+import bg.tradepulse24.engine.Instruments
+import bg.tradepulse24.engine.SharedEngine
+import bg.tradepulse24.engine.UrlHttp
+import kotlinx.coroutines.flow.MutableSharedFlow
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+class TradePulseApp : Application() {
+    val files by lazy { AppFiles(File(filesDir, "tp")) }
+    val secrets by lazy { Secrets(this) }
+    val catalog by lazy { Catalog.load() }
+    val engine = SharedEngine()
+    val voice by lazy { Voice(this) }
+    val http = UrlHttp()
+    /** Сигнал към екрана, че файловете са обновени. */
+    val changed = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+
+    override fun onCreate() {
+        super.onCreate()
+        Notifier.channels(this)
+        runCatching { Sync.schedule(this) }
+    }
+}
+
+val Context.tp: TradePulseApp get() = applicationContext as TradePulseApp
+
+fun nowSeconds(): Long = System.currentTimeMillis() / 1000
+
+object Runner {
+    /** Цикъл + известия + глас. Ползва се и от фоновата работа, и от бутона „Обнови“. */
+    suspend fun cycle(app: TradePulseApp, force: Boolean): CycleReport {
+        val now = nowSeconds()
+        val report = try {
+            Cycle(app.files, app.http, app.secrets.keys(), app.catalog, app.engine).run(now, force)
+        } finally {
+            app.engine.release()
+        }
+        val settings = app.files.settings()
+        for (a in report.announcements) if (a.notify) Notifier.post(app, a)
+        app.changed.tryEmit(now)
+        for (a in report.announcements.filter { it.speak }.take(6)) app.voice.say(a.speech, settings.speechRate)
+        Sync.scheduleReminder(app, now)
+        return report
+    }
+}
+
+object Notifier {
+    const val SIGNALS = "signals"
+    const val NEWS = "news"
+    const val BRIEF = "brief"
+    const val EXTRA_TAB = "tab"
+
+    fun channels(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(SIGNALS, "Сигнали", NotificationManager.IMPORTANCE_HIGH).apply { description = "Нови сигнали, входове, изходи и преместен стоп" })
+        manager.createNotificationChannel(NotificationChannel(NEWS, "Новини", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Напомняния преди важни новини, резултати и важни заглавия" })
+        manager.createNotificationChannel(NotificationChannel(BRIEF, "Сутрешен обзор", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    fun allowed(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    fun post(context: Context, a: Announcement) {
+        if (!allowed(context)) return
+        val channel = when (a.kind) { "signal" -> SIGNALS; "brief" -> BRIEF; else -> NEWS }
+        val tab = when (a.kind) { "signal" -> "signals"; else -> "news" }
+        val intent = Intent(context, MainActivity::class.java).putExtra(EXTRA_TAB, tab).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pending = PendingIntent.getActivity(context, a.key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(a.title)
+            .setContentText(a.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(a.body))
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setCategory(if (a.kind == "signal") NotificationCompat.CATEGORY_RECOMMENDATION else NotificationCompat.CATEGORY_EVENT)
+            .setPriority(if (a.kind == "signal") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(a.key.hashCode(), n) }
+    }
+}
+
+class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = try {
+        Runner.cycle(applicationContext.tp, inputData.getBoolean("force", false))
+        Result.success()
+    } catch (e: Throwable) {
+        if (runAttemptCount < 2) Result.retry() else Result.failure()
+    }
+}
+
+object Sync {
+    private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+
+    /** На 15 минути (минимумът на Android). При пестене на батерията системата може да ги отлага. */
+    fun schedule(context: Context) {
+        val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).setConstraints(network).build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork("cycle", ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+
+    fun now(context: Context) {
+        val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network).setInputData(workDataOf("force" to true))
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST).build()
+        WorkManager.getInstance(context).enqueueUniqueWork("now", ExistingWorkPolicy.KEEP, request)
+    }
+
+    /** Отделно събуждане точно за напомнянето преди следващата важна новина. */
+    fun scheduleReminder(app: TradePulseApp, now: Long) {
+        val settings = app.files.settings()
+        if (settings.eventMinutes <= 0 || !settings.notifyEvents) return
+        val next = app.files.calendar().events.firstOrNull { e ->
+            e.currency in Instruments.CURRENCIES && settings.impactOk(e.impact) && e.time - settings.eventMinutes * 60 > now + 60 && e.time - now < 26 * 3600
+        } ?: return
+        val delay = next.time - settings.eventMinutes * 60 - now
+        val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network).setInitialDelay(delay, TimeUnit.SECONDS).build()
+        WorkManager.getInstance(app).enqueueUniqueWork("reminder", ExistingWorkPolicy.REPLACE, request)
+    }
+}

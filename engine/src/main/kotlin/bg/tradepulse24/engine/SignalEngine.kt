@@ -1,0 +1,112 @@
+package bg.tradepulse24.engine
+
+import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.FunctionBinding
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+import java.util.concurrent.Executors
+
+/**
+ * Изпълнява JS двигателя на TradePulse24 (fx-*.js) във вграден QuickJS — без браузър и без мрежа.
+ * Едни и същи правила и симулация като в сайта и в тестовете с Node.
+ */
+class SignalEngine private constructor(private val js: QuickJs, private val thread: ExecutorCoroutineDispatcher) : Closeable {
+    @Volatile private var input: String = "{}"
+
+    companion object {
+        val FILES = listOf("fx-core", "fx-costs", "fx-indicators", "fx-series", "fx-backtest", "fx-strategies", "fx-builder", "fx-library",
+            "fx-candidates", "fx-book-candidates", "fx-revisions", "fx-catalog", "fx-new-candidates", "fx-evaluation", "fx-entry", "fx-engine",
+            "fx-news", "mobile")
+
+        /** QuickJS работи на собствена нишка с голям стек — така дълбоките изчисления не удрят лимита на стека. */
+        suspend fun create(): SignalEngine {
+            val thread = Executors.newSingleThreadExecutor { r -> Thread(null, r, "quickjs", 32L * 1024 * 1024).apply { isDaemon = true } }.asCoroutineDispatcher()
+            return try { withContext(thread) { setup(thread) } } catch (e: Throwable) { thread.close(); throw e }
+        }
+
+        private suspend fun setup(thread: ExecutorCoroutineDispatcher): SignalEngine {
+            val js = QuickJs.create(thread)
+            js.memoryLimit = 1024L * 1024 * 1024
+            js.maxStackSize = 16L * 1024 * 1024
+            val engine = SignalEngine(js, thread)
+            js.defineBinding("tpInput", object : FunctionBinding<String> {
+                override fun invoke(args: Array<Any?>): String = engine.input
+            })
+            js.evaluate<Any?>("var self = globalThis;", "init.js", false)
+            for (name in FILES) {
+                val code = SignalEngine::class.java.getResource("/js/$name.js")?.readText() ?: error("Липсва $name.js")
+                js.evaluate<Any?>(code, "$name.js", false)
+            }
+            return engine
+        }
+    }
+
+    private suspend fun call(function: String, payload: String): String = withContext(thread) {
+        input = payload
+        try { js.evaluate<String>("$function(tpInput())", "call.js", false) } finally { input = "{}"; js.gc() }
+    }
+
+    suspend fun info(): String = withContext(thread) { js.evaluate<String>("TP.info()", "info.js", false) }
+
+    /** Сигналите за избраните стратегии × инструменти. */
+    suspend fun run(now: Long, store: PriceStore, items: Map<String, List<String>>, keep: List<String> = emptyList()): SignalRun {
+        val pairs = items.values.flatten().toSortedSet()
+        val quotes = store.state().quotes
+        val sb = StringBuilder(4_000_000)
+        sb.append("{\"now\":").append(now).append(",\"prices\":{")
+        pairs.forEachIndexed { i, pair ->
+            if (i > 0) sb.append(',')
+            sb.append('"').append(pair).append("\":{")
+            Bars.TIMEFRAMES.forEachIndexed { j, tf ->
+                if (j > 0) sb.append(',')
+                sb.append('"').append(tf).append("\":").append(Bars.arrayText(store.text(pair, tf)))
+            }
+            sb.append('}')
+        }
+        sb.append("},\"quotes\":{")
+        quotes.filterKeys { it in pairs }.entries.forEachIndexed { i, (pair, q) ->
+            if (i > 0) sb.append(',')
+            sb.append('"').append(pair).append("\":{\"price\":").append(q.price).append(",\"time\":").append(q.time).append('}')
+        }
+        sb.append("},\"items\":[")
+        items.entries.forEachIndexed { i, (id, list) ->
+            if (i > 0) sb.append(',')
+            sb.append("{\"id\":").append(JSON.encodeToString(kotlinx.serialization.serializer<String>(), id)).append(",\"pairs\":[")
+            sb.append(list.joinToString(",") { "\"$it\"" }).append("]}")
+        }
+        sb.append("],\"keep\":[").append(keep.joinToString(",") { JSON.encodeToString(kotlinx.serialization.serializer<String>(), it) }).append("]}")
+        val out = call("TP.run", sb.toString())
+        return JSON.decodeFromString(SignalRun.serializer(), out)
+    }
+
+    /** Превод на заглавия от календара: двойки [на български, обяснение]. */
+    suspend fun translate(titles: List<String>): List<Pair<String, String>> {
+        if (titles.isEmpty()) return emptyList()
+        val payload = JSON.encodeToString(kotlinx.serialization.builtins.ListSerializer(kotlinx.serialization.serializer<String>()), titles)
+        val out = JSON.decodeFromString(kotlinx.serialization.builtins.ListSerializer(kotlinx.serialization.builtins.ListSerializer(kotlinx.serialization.serializer<String>())), call("TP.news", payload))
+        return out.map { (it.getOrNull(0) ?: "") to (it.getOrNull(1) ?: "") }
+    }
+
+    override fun close() {
+        runCatching { runBlocking(thread) { js.close() } }
+        thread.close()
+    }
+}
+
+/** Един двигател за целия процес (работникът и екранът): създава се при нужда и се освобождава след работа. */
+class SharedEngine(private val factory: suspend () -> SignalEngine = { SignalEngine.create() }) {
+    private val mutex = Mutex()
+    private var engine: SignalEngine? = null
+
+    suspend fun <T> use(block: suspend (SignalEngine) -> T): T = mutex.withLock {
+        val e = engine ?: factory().also { engine = it }
+        try { block(e) } catch (t: Throwable) { runCatching { e.close() }; engine = null; throw t }
+    }
+
+    suspend fun release() = mutex.withLock { engine?.close(); engine = null }
+}

@@ -1,0 +1,194 @@
+package bg.tradepulse24.app.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import bg.tradepulse24.engine.Calendar
+import bg.tradepulse24.engine.CalendarEvent
+import bg.tradepulse24.engine.Headline
+import bg.tradepulse24.engine.Instruments
+import bg.tradepulse24.engine.MarketTime
+
+@Composable
+fun NewsScreen(state: UiState, vm: MainViewModel, initialTab: Int = 0) {
+    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
+    val speaking by vm.voice.speaking.collectAsState()
+    Column(Modifier.fillMaxSize()) {
+        PrimaryTabRow(selectedTabIndex = tab) {
+            listOf("Календар", "Заглавия", "Обзор").forEachIndexed { i, t -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) }) }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (speaking) Button(onClick = { vm.stopSpeaking() }) { Text("⏹ Спри") }
+            else Button(onClick = { vm.readNews() }) { Text("🔊 Прочети новините") }
+            if (state.refreshing) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+            else OutlinedButton(onClick = { vm.refresh() }) { Text("Обнови") }
+        }
+        when (tab) {
+            0 -> CalendarTab(state, vm)
+            1 -> HeadlinesTab(state)
+            else -> BriefTab(state, vm)
+        }
+    }
+}
+
+@Composable
+private fun CalendarTab(state: UiState, vm: MainViewModel) {
+    var level by rememberSaveable { mutableIntStateOf(0) }
+    val from = state.now - 18 * 3600
+    val events = state.calendar.events.filter { e ->
+        e.time >= from && e.currency in Instruments.CURRENCIES && when (level) { 0 -> e.impact == "high"; 1 -> e.impact == "high" || e.impact == "medium"; else -> true }
+    }
+    LazyVerticalGrid(GridCells.Adaptive(380.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        fullLine("filter") {
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Важни", "Средни и важни", "Всички").forEachIndexed { i, t -> FilterChip(selected = level == i, onClick = { level = i }, label = { Text(t) }) }
+                }
+                val updated = state.calendar.updated
+                Hint(if (updated > 0) "Календар ForexFactory · обновен ${MarketTime.label(updated, state.now)} · часовете са по София" else "Календарът още не е изтеглен. Натисни „Обнови“.")
+                state.calendar.error?.let { Hint("⚠ $it", Warn) }
+            }
+        }
+        var lastDay = ""
+        for (e in events) {
+            val day = MarketTime.dayKey(e.time)
+            if (day != lastDay) {
+                lastDay = day
+                val label = when (day) { MarketTime.dayKey(state.now) -> "Днес"; MarketTime.dayKey(state.now + 86400) -> "Утре"; MarketTime.dayKey(state.now - 86400) -> "Вчера"; else -> MarketTime.sofia(e.time).let { "%02d.%02d".format(it.dayOfMonth, it.monthValue) } }
+                fullLine("d-$day") { SectionTitle(label) }
+            }
+            item(key = e.id) { EventCard(e, state, vm) }
+        }
+        if (events.isEmpty()) fullLine("empty") { Panel { Hint("Няма събития с избраната важност за следващите дни.") } }
+    }
+}
+
+@Composable
+private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
+    var open by rememberSaveable(e.id) { mutableStateOf(false) }
+    val surprise = Calendar.surprise(e, state.calendar.history)
+    val soon = e.time > state.now && e.time - state.now < 3600
+    Panel(Modifier.animateContentSize().clickable { open = !open }, border = if (soon) impactColor(e.impact) else null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(MarketTime.sofia(e.time).let { "%02d:%02d".format(it.hour, it.minute) }, fontWeight = FontWeight.Bold, modifier = Modifier.width(52.dp))
+            Pill(e.currency, MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(6.dp))
+            Pill(impactText(e.impact), impactColor(e.impact))
+            Spacer(Modifier.weight(1f))
+            if (soon) Text("след ${(e.time - state.now) / 60} мин", color = Warn, fontSize = 12.sp)
+        }
+        Text(e.titleBg.ifEmpty { e.title }, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+        if (e.titleBg.isNotEmpty()) Hint(e.title)
+        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Stat("Прогноза", e.forecast.ifBlank { "—" })
+            Stat("Предишна", e.previous.ifBlank { "—" })
+            Stat("Резултат", e.actual ?: if (e.time <= state.now) "чака се" else "—", when (surprise?.good) { true -> Buy; false -> Sell; null -> MaterialTheme.colorScheme.onSurface })
+        }
+        surprise?.let { Hint(it.text + (it.z?.let { z -> " (z ${num(z, 1)})" } ?: ""), when (it.good) { true -> Buy; false -> Sell; null -> Muted }) }
+        if (open) {
+            if (e.explain.isNotBlank()) Text(e.explain, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            OutlinedButton(onClick = { vm.readEvent(e) }, modifier = Modifier.padding(top = 6.dp)) { Text("🔊 Прочети") }
+        }
+    }
+}
+
+@Composable
+private fun HeadlinesTab(state: UiState) {
+    var important by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val items = state.headlines.items.filter { !important || it.impact == "high" || it.impact == "medium" }.take(150)
+    LazyVerticalGrid(GridCells.Adaptive(380.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        fullLine("filter") {
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !important, onClick = { important = false }, label = { Text("Всички") })
+                    FilterChip(selected = important, onClick = { important = true }, label = { Text("Само важните") })
+                }
+                val failed = state.headlines.status.filterValues { !it.ok }
+                Hint("Източници: " + state.settings.feeds.filter { it.enabled }.joinToString { it.name } + (if (state.headlines.updated > 0) " · ${MarketTime.label(state.headlines.updated, state.now)}" else ""))
+                if (failed.isNotEmpty()) Hint("Не отговориха: " + failed.keys.joinToString { id -> state.settings.feeds.firstOrNull { it.id == id }?.name ?: id }, Warn)
+                if (state.keys["groq"] != true && state.keys["gemini"] != true) Hint("Добави AI ключ, за да се превеждат заглавията и да се оценява важността им.", Warn)
+            }
+        }
+        items(items, key = { it.id }) { h -> HeadlineCard(h, state.now) { if (h.link.isNotBlank()) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(h.link))) } } }
+        if (items.isEmpty()) fullLine("empty") { Panel { Hint("Няма заглавия. Натисни „Обнови“ или включи източници от Настройки.") } }
+    }
+}
+
+@Composable
+private fun HeadlineCard(h: Headline, now: Long, open: () -> Unit) {
+    Panel(Modifier.clickable(onClick = open)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Hint("${MarketTime.label(h.time, now)} · ${h.source}")
+            Spacer(Modifier.weight(1f))
+            if (h.impact != null) Pill(impactText(h.impact), impactColor(h.impact))
+        }
+        Text(h.titleBg ?: h.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+        if (h.titleBg != null) Hint(h.title)
+        if (h.tone.isNotEmpty() || h.currencies.isNotEmpty()) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (h.tone.isNotEmpty()) for ((c, v) in h.tone) Pill("$c ${if (v > 0) "▲" else "▼"}", if (v > 0) Buy else Sell)
+            else for (c in h.currencies.take(4)) Pill(c, Muted)
+        }
+        h.why?.takeIf { it.isNotBlank() }?.let { Hint(it, MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+@Composable
+private fun BriefTab(state: UiState, vm: MainViewModel) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Panel {
+            Text("Обзор от Пулс", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            if (state.brief.text.isNotBlank()) {
+                Hint("${MarketTime.label(state.brief.time, state.now)} · ${state.brief.model}")
+                Spacer(Modifier.height(8.dp))
+                Text(state.brief.text, fontSize = 15.sp, lineHeight = 22.sp)
+            } else Hint("Още няма обзор. Автоматично се прави в делничните дни около ${state.settings.briefHour}:00 или с бутона долу.")
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (state.briefWorking) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                else Button(onClick = { vm.makeBrief(true) }) { Text("Нов обзор + глас") }
+                if (state.brief.text.isNotBlank()) OutlinedButton(onClick = { vm.speak(state.brief.text) }) { Text("🔊 Прочети") }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Hint("Обзорът ползва само данните в приложението: календара, заглавията, активните сигнали и цените. AI няма достъп до интернет и може да греши.")
+    }
+}

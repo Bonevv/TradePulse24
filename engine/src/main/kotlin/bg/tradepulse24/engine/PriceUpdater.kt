@@ -1,0 +1,113 @@
+package bg.tradepulse24.engine
+
+data class UpdateReport(val due: Boolean, val ok: Int, val total: Int, val errors: List<String>, val source: String)
+
+/**
+ * Обновява цените като cron.php в сайта: Tiingo е основен, Twelve Data — резервен.
+ * 15-минутните свещи идват от източника, часовите се сглобяват от тях, дневните — от Twelve Data (на 3 часа)
+ * или от часовите. Ключовете са само в телефона.
+ */
+class PriceUpdater(
+    private val store: PriceStore,
+    private val http: Http,
+    private val tiingoKey: String,
+    private val twelveKey: String,
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+) {
+    private val names = mapOf("tiingo" to "Tiingo", "twelve" to "Twelve Data")
+
+    /** Делнично 07–23 ч. софийско време на 15 минути, иначе на час; при затворен пазар — веднъж след затварянето. */
+    fun due(now: Long, last: Long): Boolean {
+        if (!MarketTime.marketOpenAt(now)) return last == 0L || MarketTime.marketOpenAt(last)
+        val hour = MarketTime.sofia(now).hour
+        val interval = if (hour in 7..22) 15 else 60
+        return now - last >= interval * 60 - 90
+    }
+
+    fun update(now: Long, force: Boolean = false, pairs: Collection<String> = Instruments.KEYS): UpdateReport {
+        val list = Instruments.ALL.filter { it.key in pairs }
+        var state = store.state()
+        if (!force && !due(now, state.attempt)) return UpdateReport(false, 0, 0, state.errors, state.source)
+        val keys = mapOf("tiingo" to tiingoKey.trim(), "twelve" to twelveKey.trim())
+        val blocked = state.blocked.filterValues { it.until > now }.toMutableMap()
+        val sources = listOf("tiingo", "twelve").filter { keys[it]!!.isNotEmpty() }
+        if (sources.isEmpty()) {
+            val errors = listOf("Липсва ключ за цени. Въведи Tiingo или Twelve Data ключ в Настройки.")
+            store.saveState(state.copy(attempt = now, errors = errors))
+            return UpdateReport(true, 0, list.size, errors, "")
+        }
+        val quotes = state.quotes.toMutableMap()
+        val d1 = state.d1Updated.toMutableMap()
+        val errors = ArrayList<String>()
+        val refused = HashSet<String>()
+        val used = LinkedHashSet<String>()
+        var ok = 0
+        var lastTwelve = 0L
+        fun twelvePause() {
+            val wait = 10_000 - (System.currentTimeMillis() - lastTwelve)
+            if (lastTwelve > 0 && wait > 0) sleep(wait)
+            lastTwelve = System.currentTimeMillis()
+        }
+        for (instrument in list) {
+            val pair = instrument.key
+            val oldM15 = store.bars(pair, Bars.M15)
+            val lastT = oldM15.lastOrNull()?.time
+            var done = false
+            for (source in sources) {
+                if (source in refused || (blocked[source]?.until ?: 0) > now) continue
+                try {
+                    val fetched = if (source == "tiingo") {
+                        Tiingo(http, keys[source]!!).m15(instrument, lastT ?: (now - 30 * 86400), null, now)
+                    } else {
+                        twelvePause()
+                        TwelveData(http, keys[source]!!).series(instrument, "15min", fetchSize(lastT, now, 900, 120), now)
+                    }
+                    store.save(pair, Bars.M15, Bars.merge(oldM15, fetched.bars, Bars.M15, instrument.digits))
+                    store.save(pair, Bars.H1, Bars.merge(store.bars(pair, Bars.H1), Bars.hoursFromM15(fetched.bars, now), Bars.H1, instrument.digits))
+                    if (fetched.price != null && fetched.priceTime != null) quotes[pair] = Quote(fetched.price, fetched.priceTime, names[source]!!)
+                    used.add(source)
+                    done = true
+                    ok += 1
+                    break
+                } catch (e: RateLimited) {
+                    blocked[source] = Block(limitUntil(source, e.message ?: "", now), e.message ?: "")
+                } catch (e: KeyRejected) {
+                    refused.add(source)
+                    errors.add(e.message ?: "Ключът е отказан.")
+                } catch (e: Exception) {
+                    errors.add("${instrument.name}: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+            if (!done) {
+                if (sources.all { it in refused || (blocked[it]?.until ?: 0) > now }) break
+                continue
+            }
+            try {
+                val oldDays = store.bars(pair, Bars.D1)
+                if (keys["twelve"]!!.isNotEmpty() && "twelve" !in refused && (blocked["twelve"]?.until ?: 0) <= now) {
+                    if (now - (d1[pair] ?: 0) >= 3 * 3600) {
+                        twelvePause()
+                        val days = TwelveData(http, keys["twelve"]!!).series(instrument, "1day", fetchSize(oldDays.lastOrNull()?.time, now, 86400, 15), now)
+                        store.save(pair, Bars.D1, Bars.merge(oldDays, days.bars, Bars.D1, instrument.digits))
+                        d1[pair] = now
+                    }
+                } else {
+                    val hours = store.bars(pair, Bars.H1).takeLast(400)
+                    val days = Bars.daysFromH1(hours, now, oldDays.lastOrNull()?.time ?: 0)
+                    if (days.isNotEmpty()) store.save(pair, Bars.D1, Bars.merge(oldDays, days, Bars.D1, instrument.digits))
+                }
+            } catch (e: RateLimited) {
+                blocked["twelve"] = Block(limitUntil("twelve", e.message ?: "", now), e.message ?: "")
+            } catch (e: Exception) {
+                errors.add("${instrument.name} (дневни): ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        val limited = blocked.filterValues { it.until > now }
+        if (limited.isNotEmpty()) errors.add("Временно ограничен: " + limited.entries.joinToString { names[it.key] + " до " + MarketTime.label(it.value.until, now) })
+        val source = used.joinToString(" + ") { names[it]!! }
+        state = state.copy(quotes = quotes, blocked = limited, d1Updated = d1, attempt = now,
+            updated = if (ok > 0) now else state.updated, source = if (ok > 0) source else state.source, errors = errors.distinct().take(6))
+        store.saveState(state)
+        return UpdateReport(true, ok, list.size, state.errors, state.source)
+    }
+}

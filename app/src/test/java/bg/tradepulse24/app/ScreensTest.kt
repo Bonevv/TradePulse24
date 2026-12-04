@@ -1,0 +1,96 @@
+package bg.tradepulse24.app
+
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import android.graphics.Canvas
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.test.core.app.ApplicationProvider
+import bg.tradepulse24.app.ui.AppScreen
+import bg.tradepulse24.app.ui.MainViewModel
+import bg.tradepulse24.app.ui.Tab
+import bg.tradepulse24.app.ui.TpTheme
+import bg.tradepulse24.engine.Announcement
+import bg.tradepulse24.engine.Brief
+import bg.tradepulse24.engine.CalendarEvent
+import bg.tradepulse24.engine.CalendarState
+import bg.tradepulse24.engine.ChatMessage
+import bg.tradepulse24.engine.CycleState
+import bg.tradepulse24.engine.Headline
+import bg.tradepulse24.engine.HeadlineState
+import bg.tradepulse24.engine.JSON
+import bg.tradepulse24.engine.MarketStatus
+import bg.tradepulse24.engine.Order
+import bg.tradepulse24.engine.Signal
+import bg.tradepulse24.engine.SignalRun
+import bg.tradepulse24.engine.writeAtomic
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/** Рисува всички екрани с примерни данни и записва картинки в build/screens — за преглед без телефон. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35])
+class ScreensTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val app get() = ApplicationProvider.getApplicationContext<TradePulseApp>()
+
+    @Before fun sample() {
+        val now = nowSeconds()
+        val f = app.files
+        val catalog = app.catalog
+        val first = catalog.defaults().first().split('|')
+        val signals = listOf(
+            Signal("s1", first[0], "Супертренд + EMA", first[1], "USD/JPY", "H4", "4 часа", "swing", "open", signalTime = now - 7200, orders = emptyList(),
+                why = "Цената затвори над Супертренда, а EMA 200 сочи нагоре.", dir = 1, fillPrice = 154.321, fillTime = now - 3600, stop = 153.5, stop0 = 153.5, tp1 = 155.9, tp2 = 157.2, exitRules = listOf("Стоп на входа след първа цел.")),
+            Signal("s2", "lib_psar_ema-H1", "Parabolic SAR + EMA", "XAUUSD", "XAU/USD", "H1", "1 час", "day", "pending", signalTime = now - 900, validUntil = now + 3 * 3600,
+                orders = listOf(Order(1, "stop", 2650.5, 2640.0, 2671.0, 2690.0), Order(-1, "stop", 2630.0, 2641.0, 2610.0, 2590.0)), why = "Две поръчки около диапазона."),
+            Signal("s3", "lib_bb_revert-H4", "Връщане от Болинджър", "AUDUSD", "AUD/USD", "H4", "4 часа", "swing", "closed", reason = "tp2", signalTime = now - 86400, exitTime = now - 4000, dir = -1, r = 1.8),
+        )
+        writeAtomic(f.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now, MarketStatus(true, false, "Пазарът е отворен"), signals)))
+        val events = listOf(
+            CalendarEvent("e1", now + 600, "USD", "Non-Farm Employment Change", "high", "150K", "120K", null, "Нови работни места извън земеделието", "Основният доклад за пазара на труда в САЩ."),
+            CalendarEvent("e2", now - 3600, "EUR", "CPI Flash Estimate y/y", "high", "2.1%", "2.0%", "2.4%", "Инфлация (бърза оценка)", "Ключово за ЕЦБ."),
+            CalendarEvent("e3", now + 86400, "JPY", "BOJ Policy Rate", "medium", "0.75%", "0.5%", null, "Лихва на Японската централна банка", ""),
+        )
+        writeAtomic(f.calendar, JSON.encodeToString(CalendarState.serializer(), CalendarState(events, now, now)))
+        val headlines = listOf(
+            Headline("h1", "fxstreet", "FXStreet", "Gold hits record as Fed cut bets rise", "https://example.com", now - 1200, currencies = listOf("XAU", "USD"), titleBg = "Златото на рекорд при залози за понижение от Фед", impact = "high", tone = mapOf("XAU" to 1, "USD" to -1), why = "По-ниски лихви подкрепят златото."),
+            Headline("h2", "ecb", "ЕЦБ", "ECB publishes Financial Stability Review", "", now - 5000, currencies = listOf("EUR")),
+        )
+        writeAtomic(f.headlines, JSON.encodeToString(HeadlineState.serializer(), HeadlineState(headlines, now)))
+        writeAtomic(f.cycle, JSON.encodeToString(CycleState.serializer(), CycleState(lastRun = now - 120, log = listOf(Announcement("a", "signal", now - 900, "Нов сигнал · XAU/USD", "покупка над 2650,5 · стоп 2640", "", false)))))
+        writeAtomic(f.brief, JSON.encodeToString(Brief.serializer(), Brief("d", now - 3000, "Днес в 15:30 излизат данните за заетостта в САЩ. Златото е близо до рекорда.", "gpt-oss-120b")))
+        f.saveChat(listOf(ChatMessage("user", "Какво да следя днес?"), ChatMessage("assistant", "Основното събитие е докладът за заетостта в САЩ в 15:30. Внимавай с отворената позиция по USD/JPY.")))
+    }
+
+    private fun shoot(name: String, tab: Tab, expect: String) {
+        val vm = MainViewModel(app)
+        val flow = MutableStateFlow(tab)
+        compose.setContent { TpTheme { AppScreen(vm, flow) } }
+        compose.waitForIdle()
+        Thread.sleep(300); compose.waitForIdle()
+        assertTrue("$name: липсва „$expect“", compose.onAllNodesWithText(expect, substring = true).fetchSemanticsNodes().isNotEmpty())
+        val out = File("build/screens").apply { mkdirs() }
+        val root = compose.activity.window.decorView.rootView
+        val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bitmap))
+        File(out, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignals() = shoot("phone-1-signals", Tab.SIGNALS, "Активни сигнали")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNews() = shoot("phone-2-news", Tab.NEWS, "Нови работни места")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAsk() = shoot("phone-3-ask", Tab.ASK, "докладът за заетостта")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategies() = shoot("phone-4-strategies", Tab.STRATEGIES, "Следиш")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettings() = shoot("phone-5-settings", Tab.SETTINGS, "Tiingo")
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали")
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletNews() = shoot("tablet-2-news", Tab.NEWS, "Нови работни места")
+}

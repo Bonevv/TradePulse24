@@ -1,0 +1,217 @@
+package bg.tradepulse24.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import bg.tradepulse24.app.Runner
+import bg.tradepulse24.app.Secrets
+import bg.tradepulse24.app.nowSeconds
+import bg.tradepulse24.app.tp
+import bg.tradepulse24.engine.AiClient
+import bg.tradepulse24.engine.Assistant
+import bg.tradepulse24.engine.Bars
+import bg.tradepulse24.engine.Brief
+import bg.tradepulse24.engine.CalendarEvent
+import bg.tradepulse24.engine.CalendarState
+import bg.tradepulse24.engine.ChatMessage
+import bg.tradepulse24.engine.Cycle
+import bg.tradepulse24.engine.CycleState
+import bg.tradepulse24.engine.HeadlineState
+import bg.tradepulse24.engine.Instruments
+import bg.tradepulse24.engine.PriceState
+import bg.tradepulse24.engine.Settings
+import bg.tradepulse24.engine.Signal
+import bg.tradepulse24.engine.SignalRun
+import bg.tradepulse24.engine.Speech
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class UiState(
+    val ready: Boolean = false,
+    val now: Long = nowSeconds(),
+    val refreshing: Boolean = false,
+    val run: SignalRun? = null,
+    val calendar: CalendarState = CalendarState(),
+    val headlines: HeadlineState = HeadlineState(),
+    val cycle: CycleState = CycleState(),
+    val brief: Brief = Brief(),
+    val settings: Settings = Settings(),
+    val prices: PriceState = PriceState(),
+    val keys: Map<String, Boolean> = emptyMap(),
+    val selection: Set<String> = emptySet(),
+    val coverage: Map<String, Long?> = emptyMap(),
+    val chat: List<ChatMessage> = emptyList(),
+    val asking: Boolean = false,
+    val chatInfo: String? = null,
+    val briefWorking: Boolean = false,
+    val checking: String? = null,
+    val message: String? = null,
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application.tp
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state
+    val voice get() = app.voice
+    val catalog get() = app.catalog
+
+    init {
+        load()
+        viewModelScope.launch { app.changed.collect { load() } }
+        app.voice.warmUp()
+    }
+
+    fun load() = viewModelScope.launch {
+        val s = withContext(Dispatchers.IO) {
+            val files = app.files
+            val settings = files.settings()
+            UiState(
+                ready = true, now = nowSeconds(), run = files.run(), calendar = files.calendar(), headlines = files.headlines(), cycle = files.cycleState(),
+                brief = files.brief(), settings = settings, prices = files.store.state(),
+                keys = listOf(Secrets.TIINGO, Secrets.TWELVE, Secrets.GROQ, Secrets.GEMINI).associateWith { app.secrets.get(it).isNotEmpty() },
+                selection = settings.selection(app.catalog),
+                coverage = Instruments.KEYS.associateWith { runCatching { files.store.bars(it, Bars.M15).lastOrNull()?.get(0)?.toLong() }.getOrNull() },
+                chat = files.chat(),
+            )
+        }
+        _state.update { old -> s.copy(refreshing = old.refreshing, asking = old.asking, chatInfo = old.chatInfo, briefWorking = old.briefWorking, checking = old.checking, message = old.message) }
+    }
+
+    /** Докато приложението е на екрана: обновява часовника всяка минута и пуска цикъл на 5 минути. */
+    suspend fun live() {
+        var tick = 0
+        while (true) {
+            if (tick % 5 == 0 && !_state.value.refreshing) refresh(force = tick == 0 && nowSeconds() - _state.value.cycle.lastRun > 600, quiet = true)
+            _state.update { it.copy(now = nowSeconds()) }
+            delay(60_000)
+            tick++
+        }
+    }
+
+    fun refresh(force: Boolean = true, quiet: Boolean = false) {
+        if (_state.value.refreshing) return
+        _state.update { it.copy(refreshing = true) }
+        viewModelScope.launch {
+            try {
+                val report = withContext(Dispatchers.Default) { Runner.cycle(app, force) }
+                if (!quiet) say(if (report.errors.isEmpty()) "Обновено" else report.errors.first())
+            } catch (e: Throwable) {
+                say("Грешка: " + (e.message ?: e.javaClass.simpleName))
+            } finally {
+                _state.update { it.copy(refreshing = false) }
+                load()
+            }
+        }
+    }
+
+    fun say(message: String?) = _state.update { it.copy(message = message) }
+
+    fun speak(text: String) = viewModelScope.launch { voice.say(text, _state.value.settings.speechRate, flush = true) }
+    fun stopSpeaking() = voice.stop()
+
+    fun readNews() {
+        val s = _state.value
+        val rank = mapOf("high" to 0, "medium" to 1)
+        val items = s.headlines.items.filter { it.time >= s.now - 6 * 3600 }.sortedWith(compareBy({ rank[it.impact] ?: 2 }, { -it.time })).take(8)
+        speak(Speech.digest(items, s.calendar.events, s.now))
+    }
+
+    fun readSignal(signal: Signal) {
+        val s = _state.value
+        val text = Speech.event(if (signal.status == "open") bg.tradepulse24.engine.SignalEvent.Filled(signal) else bg.tradepulse24.engine.SignalEvent.New(signal), s.now).speech
+        speak(text.replace("Нов сигнал за", "Сигнал за").replace("Поръчката за", "Сделката по") + " " + signal.why)
+    }
+
+    fun readEvent(e: CalendarEvent) {
+        val s = _state.value
+        val text = if (e.released) Speech.result(e, bg.tradepulse24.engine.Calendar.surprise(e, s.calendar.history)).speech else Speech.reminder(e, s.now).speech.replace(Regex("^След \\d+ минути"), "В ${bg.tradepulse24.engine.MarketTime.label(e.time, s.now)}")
+        speak(text + " " + e.explain)
+    }
+
+    fun ask(question: String, spoken: Boolean = false, focus: String? = null) {
+        val q = question.trim()
+        if (q.isEmpty() || _state.value.asking) return
+        _state.update { it.copy(asking = true, chatInfo = null, chat = it.chat + ChatMessage("user", q)) }
+        viewModelScope.launch {
+            try {
+                val answer = withContext(Dispatchers.IO) { Assistant(app.files, app.http, app.secrets.keys()).ask(q, nowSeconds(), focus) }
+                _state.update { it.copy(chatInfo = "${AiClient.NAMES[answer.provider]} · ${answer.model}") }
+                load()
+                if (spoken || _state.value.settings.speakAnswers) voice.say(answer.text, _state.value.settings.speechRate, flush = true)
+            } catch (e: Throwable) {
+                _state.update { it.copy(chatInfo = e.message ?: e.javaClass.simpleName, chat = it.chat.dropLast(1)) }
+                if (spoken) voice.say("Не успях да получа отговор. " + (e.message ?: ""), _state.value.settings.speechRate, flush = true)
+            } finally {
+                _state.update { it.copy(asking = false) }
+            }
+        }
+    }
+
+    fun askAbout(signal: Signal) = ask(
+        "Обясни ми сигнала за ${signal.pairName} (${signal.strategyName}, ${signal.tfLabel}): какво казва, какви новини има около него и на какво да внимавам.",
+        focus = "Сигнал ${signal.id}: ${signal.why}")
+
+    fun clearChat() = viewModelScope.launch {
+        withContext(Dispatchers.IO) { Assistant(app.files, app.http, app.secrets.keys()).clear() }
+        _state.update { it.copy(chatInfo = null) }
+        load()
+    }
+
+    fun makeBrief(speakIt: Boolean) {
+        if (_state.value.briefWorking) return
+        _state.update { it.copy(briefWorking = true) }
+        viewModelScope.launch {
+            val brief = withContext(Dispatchers.IO) { Cycle(app.files, app.http, app.secrets.keys(), app.catalog, app.engine).brief(nowSeconds()) }
+            _state.update { it.copy(briefWorking = false) }
+            load()
+            if (brief.error != null) say(brief.error) else if (speakIt) voice.say(brief.text, _state.value.settings.speechRate, flush = true)
+        }
+    }
+
+    fun updateSettings(change: (Settings) -> Settings) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { Settings.save(app.files.settings, change(app.files.settings())) }
+        load()
+    }
+
+    fun setSelection(keys: Set<String>) {
+        updateSettings { it.copy(selected = keys) }
+        viewModelScope.launch { delay(300); refresh(force = false, quiet = true) }
+    }
+
+    fun toggle(key: String) {
+        val now = _state.value.selection
+        setSelection(if (key in now) now - key else now + key)
+    }
+
+    fun saveKey(name: String, value: String) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { app.secrets.set(name, value) }
+        say(if (value.isBlank()) "Ключът е изтрит" else "Ключът е запазен криптирано в телефона")
+        load()
+    }
+
+    /** Истинска кратка проверка на ключа при съответната услуга. */
+    fun checkKey(name: String) {
+        _state.update { it.copy(checking = name) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val key = app.secrets.get(name)
+                    if (key.isEmpty()) return@runCatching "Няма запазен ключ."
+                    when (name) {
+                        Secrets.TIINGO -> app.http.get("https://api.tiingo.com/api/test", mapOf("Authorization" to "Token $key")).let {
+                            if (it.code == 200) "Tiingo приема ключа." else "Tiingo отказа (${it.code}): ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" }
+                        Secrets.TWELVE -> app.http.get("https://api.twelvedata.com/api_usage", mapOf("Authorization" to "apikey $key")).let {
+                            if (it.code == 200 && !it.body.contains("\"error\"")) "Twelve Data приема ключа. ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" else "Twelve Data отказа: ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" }
+                        else -> Assistant(app.files, app.http, app.secrets.keys()).check(name, nowSeconds())
+                    }
+                }.getOrElse { it.message ?: it.javaClass.simpleName }
+            }
+            _state.update { it.copy(checking = null, message = result) }
+        }
+    }
+}
