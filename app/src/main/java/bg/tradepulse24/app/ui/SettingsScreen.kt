@@ -118,6 +118,13 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                     for (p in listOf(0.25, 0.5, 1.0, 2.0)) FilterChip(kotlin.math.abs(s.riskPct - p) < 1e-9, { set { it.copy(riskPct = p) } }, label = { Text(bg.tradepulse24.engine.Speech.r(p) + "%") })
                 }
                 Hint("При всеки сигнал приложението смята лота: сметка × риск ÷ (стоп в пипсове × стойност на пипса). Пример: 5000 USD, 1% = 50 USD, стоп 20 пипса на EUR/USD → 0,25 лота. Минималната стъпка е 0,01 лота; спредът не е включен.")
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Пауза около важни новини", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (m in listOf(0, 5, 15, 30)) FilterChip(s.newsGuardMinutes == m, { set { it.copy(newsGuardMinutes = m) } }, label = { Text(if (m == 0) "без" else "±$m мин") })
+                }
+                Hint(if (s.newsGuardMinutes > 0) "До ${s.newsGuardMinutes} мин преди и след важна (червена) новина за валутите на инструмента съветът „Може — влез“ става „Изчакай“: около новините цената скача и стоповете се удрят случайно."
+                    else "Съветът за вход не гледа новините.")
             }
 
             SectionTitle("Обновления")
@@ -147,6 +154,9 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                 Toggle("Кратки отговори (за глас)", s.shortAnswers) { v -> set { it.copy(shortAnswers = v) } }
                 Toggle("Превеждай и оценявай заглавията с AI", s.headlineAi) { v -> set { it.copy(headlineAi = v) } }
                 Toggle("Сутрешен обзор в делнични дни", s.briefAuto) { v -> set { it.copy(briefAuto = v) } }
+                Toggle("AI обяснява важните новини сама", s.aiExplain) { v -> set { it.copy(aiExplain = v) } }
+                Hint(if (s.aiExplain) "За всяка важна новина: едно обяснение до 3 ч. преди нея и едно след резултата (до 2 на проверка). Другите — с бутона „Обясни с AI“ в Календар."
+                    else "Изключено: влиянието се показва по правила. Обяснение от AI — само с бутона „Обясни с AI“ при новината.", Muted)
                 Row(verticalAlignment = Alignment.CenterVertically) { Hint("Час на обзора: "); Stepper(s.briefHour, 5..12) { v -> set { it.copy(briefHour = v) } } }
                 ModelField("Модел Groq (празно = автоматично)", s.groqModel) { v -> set { it.copy(groqModel = v) } }
                 ModelField("Модел Gemini (празно = автоматично)", s.geminiModel) { v -> set { it.copy(geminiModel = v) } }

@@ -14,7 +14,7 @@ object Entry {
     const val TOO_CLOSE = 0.75
     const val LAST_MINUTES = 60
 
-    enum class Kind { ENTER, WAIT, LATE, AGAINST, TOO_CLOSE, STOPPED, PLACE, VOID }
+    enum class Kind { ENTER, WAIT, LATE, AGAINST, TOO_CLOSE, STOPPED, PLACE, VOID, NEWS }
 
     data class Advice(
         val kind: Kind,
@@ -28,7 +28,7 @@ object Entry {
         val detail: String,
     ) {
         /** Зелено — може, жълто — изчакай, червено — не. */
-        val tone: Int get() = when (kind) { Kind.ENTER, Kind.PLACE -> 1; Kind.WAIT, Kind.AGAINST -> 0; else -> -1 }
+        val tone: Int get() = when (kind) { Kind.ENTER, Kind.PLACE -> 1; Kind.WAIT, Kind.AGAINST, Kind.NEWS -> 0; else -> -1 }
     }
 
     fun orderName(dir: Int, level: Double?, price: Double, tolerance: Double = 0.0): String {
@@ -57,8 +57,25 @@ object Entry {
         return left.toInt()
     }
 
-    /** Съвет за сигнала при текуща цена. Null, ако няма цена или сигналът не е текущ. */
-    fun advice(signal: Signal, price: Double?, now: Long): Advice? {
+    /**
+     * Съвет за сигнала при текуща цена. Null, ако няма цена или сигналът не е текущ.
+     * news/guardMinutes: до guardMinutes мин преди и след важна новина за валутите на инструмента съветът „може“ става „изчакай“.
+     */
+    fun advice(signal: Signal, price: Double?, now: Long, news: List<CalendarEvent> = emptyList(), guardMinutes: Int = 0): Advice? {
+        val base = baseAdvice(signal, price, now) ?: return null
+        if (base.tone < 1) return base
+        val g = Impact.guard(signal.pair, news, now, guardMinutes) ?: return base
+        val e = g.event
+        val name = e.titleBg.ifEmpty { e.title }
+        val at = MarketTime.sofia(e.time + guardMinutes * 60L)
+        val resume = "%02d:%02d".format(at.hour, at.minute)
+        val head = if (g.before) "Изчакай — след ${g.minutes} мин новина за ${e.currency}" else "Изчакай — преди ${g.minutes} мин излезе новина за ${e.currency}"
+        val effect = Impact.forSignal(signal, e)?.let { " $it" } ?: ""
+        return base.copy(kind = Kind.NEWS, headline = head,
+            detail = "${e.currency} $name.$effect Около важна новина цената скача и стоповете се удрят случайно. Провери пак след $resume — тогава съветът е: „${base.headline}“.")
+    }
+
+    private fun baseAdvice(signal: Signal, price: Double?, now: Long): Advice? {
         if (price == null || !signal.current) return null
         if (signal.status == "open") return open(signal, price, now)
         // Две поръчки (в двете посоки): за редa се показва задействаната, иначе „сложи“, а „отменена“ — последно.

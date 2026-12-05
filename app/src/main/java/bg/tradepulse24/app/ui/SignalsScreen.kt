@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import bg.tradepulse24.app.Secrets
 import bg.tradepulse24.engine.Catalog
 import bg.tradepulse24.engine.Entry
+import bg.tradepulse24.engine.Impact
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.Order
@@ -93,7 +94,7 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
         items(shown, key = { "g-" + it.key }) { (pair, list) -> PairGroup(pair, list, state, vm, vm.catalog, openAsk, openSettings) }
         if (recent.isNotEmpty()) {
             fullLine("h-recent") { SectionTitle("Последни 3 дни") }
-            items(recent, key = { "r-" + it.id }) { ClosedCard(it, state) }
+            items(recent, key = { "r-" + it.id }) { ClosedCard(it, state, vm) }
         }
         if (state.cycle.log.isNotEmpty()) {
             fullLine("h-log") { SectionTitle("Последни съобщения") }
@@ -219,17 +220,23 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
     var expanded by rememberSaveable(s.id) { mutableStateOf(false) }
     val dir = s.direction
     val quote = state.prices.quotes[s.pair]
-    val advice = remember(s, quote, state.now / 60) { Entry.advice(s, quote?.price, state.now) }
+    val news = state.calendar.events
+    val advice = remember(s, quote, state.now / 60, news) { Entry.advice(s, quote?.price, state.now, news, state.settings.newsGuardMinutes) }
+    val warnings = remember(s, state.now / 60, news) { Impact.warnings(s, news, state.now) }
     val eval = remember(s.strategy, s.pair) { catalog.eval(s.strategy, s.pair) }
     Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Pill(dirText(dir), dirColor(dir))
             Spacer(Modifier.width(6.dp))
             Text("${s.strategyName} · ${s.tfLabel}", fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
+            Text("📈", fontSize = 18.sp, modifier = Modifier.clickable { vm.openChart(s) }.padding(horizontal = 8.dp))
             Pill(if (s.status == "open") "Отворена" else "Чакаща", if (s.status == "open") Info else Muted)
         }
         if (advice != null) Text(advice.headline, color = toneColor(advice.tone), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
         else if (quote == null) Hint("Няма текуща цена — не мога да кажа дали още може да се влезе.", Warn)
+        // Важни новини за валутите на инструмента: предстоящи до 4 ч. и излезли до 1 ч. — как засягат точно този сигнал.
+        for (w in warnings.take(if (expanded) 3 else 1)) Text("⚠ " + w.text, fontSize = 13.sp, color = if (w.upcoming) Warn else MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
         val brief = if (s.status == "open") "Вход ${px(s.fillPrice, s.pair)} · стоп ${px(s.stop, s.pair)} · цел ${px(s.tp1, s.pair)}"
             else s.orders.joinToString("\n") { o -> "${orderName(o)} ${px(o.entry, s.pair)} · стоп ${px(o.stop, s.pair)} · цел ${px(o.tp1, s.pair)}" }
         Text(brief, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
@@ -255,6 +262,7 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
                         if (advice.kind == Entry.Kind.ENTER) "при вход сега на ~${px(entry, s.pair)}" else "при вход на ${px(entry, s.pair)}")
                 } else if (advice != null) Hint("Лот и цели не се смятат — входът е изпуснат.", Muted)
             } else {
+                if (advice?.kind == Entry.Kind.NEWS) Text(advice.detail, fontSize = 13.sp, color = toneColor(advice.tone), modifier = Modifier.padding(bottom = 6.dp))
                 for (o in s.orders) {
                     val a = Entry.forOrder(s, o, quote?.price, state.now)
                     OrderBlock(o, s, a, state, vm, openSettings)
@@ -272,7 +280,8 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
                 Text("Изход:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 for (r in s.exitRules) Hint("• $r", MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.openChart(s) }) { Text("📈 Графика") }
                 OutlinedButton(onClick = { vm.readSignal(s) }) { Text("🔊 Прочети") }
                 OutlinedButton(onClick = { vm.askAbout(s); openAsk() }) { Text("Пулс: обясни") }
             }
@@ -364,8 +373,8 @@ fun money(v: Double): String {
 }
 
 @Composable
-private fun ClosedCard(s: Signal, state: UiState) {
-    Panel {
+private fun ClosedCard(s: Signal, state: UiState, vm: MainViewModel) {
+    Panel(Modifier.clickable { vm.openChart(s) }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(s.pairName, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(6.dp))
@@ -376,6 +385,6 @@ private fun ClosedCard(s: Signal, state: UiState) {
                 else -> Pill("Отменена", Muted)
             }
         }
-        Hint("${s.strategyName} · ${s.tfLabel} · ${Speech.reason(s.reason)} · ${MarketTime.label(s.exitTime ?: s.signalTime, state.now)}")
+        Hint("${s.strategyName} · ${s.tfLabel} · ${Speech.reason(s.reason)} · ${MarketTime.label(s.exitTime ?: s.signalTime, state.now)} · 📈 докосни за графика")
     }
 }

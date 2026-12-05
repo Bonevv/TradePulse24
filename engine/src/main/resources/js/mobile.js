@@ -48,6 +48,115 @@
     return JSON.stringify({ now: input.now, market: FX.marketStatus(input.now), signals, errors });
   };
 
+  /* ---------------------------------------------------------- графика на сигнала */
+  // Индикаторите, които се рисуват върху цената (осцилаторите като RSI са в друг мащаб и не се рисуват).
+  const OVERLAY = { ema: 1, sma: 1, kama: 1, bb: 1, keltner: 1, donchian: 1, st: ["line"], ichi: 1, ut: 1, chandelier: 1, ssl: 1 };
+
+  // Стратегиите, писани с код, нямат описание; тук са средните и линиите, които ползват правилата им.
+  const SMA20_50 = [{ ind: "sma", p: [20] }, { ind: "sma", p: [50] }];
+  const CODED_LINES = {
+    korekcia3: SMA20_50, obrashtane: SMA20_50, otskok_ma: SMA20_50,
+    graal: [{ ind: "ema", p: [20] }], adx_pullback: [{ ind: "ema", p: [20] }],
+    cross520: [{ ind: "sma", p: [5] }, { ind: "sma", p: [20] }],
+    bb_rsi: [{ ind: "bb", p: [20, 2], line: "upper" }, { ind: "bb", p: [20, 2], line: "mid" }, { ind: "bb", p: [20, 2], line: "lower" }],
+    gold_sentinel: [{ ind: "ut", p: [1.5, 10] }, { ind: "st", p: [10, 3], line: "line" }, { ind: "ema", p: [200], tf: "D1" }],
+    st_kumo: [{ ind: "st", p: [10, 3], line: "line" }, { ind: "ichi", line: "top" }, { ind: "ichi", line: "bottom" }],
+    squeeze: [{ ind: "sma", p: [200] }],
+    ema_pullback: [{ ind: "ema", p: [20] }, { ind: "ema", p: [50] }],
+  };
+
+  function operands(spec) {
+    const out = [];
+    const add = (op) => { if (op && typeof op === "object" && op.ind) out.push(op); };
+    const walk = (c) => {
+      if (!c) return;
+      if (c.cond) walk(c.cond);
+      add(c.a); add(c.b);
+    };
+    const conds = (spec.when || []).concat(spec.exit_when || []);
+    for (const c of conds) { walk(c); if (FX.mirrorCond) walk(FX.mirrorCond(c)); }
+    add(spec.trail_line);
+    return out;
+  }
+
+  function overlay(op, s, from) {
+    const def = FX.BUILDER_IND[op.ind], allow = OVERLAY[op.ind];
+    if (!def || !allow) return null;
+    const line = op.line || (def.lines ? def.lines[0] : null);
+    if (Array.isArray(allow) && !allow.includes(line)) return null;
+    const ser = op.tf && op.tf !== s.tf ? s.peer(op.tf) : s;
+    if (!ser) return null;
+    const p = op.p || def.params.map((x) => x[1]);
+    let v = def.calc(ser, p);
+    if (def.lines) v = v[Math.max(0, def.lines.indexOf(line))];
+    if (!v) return null;
+    const map = ser !== s ? s.align(ser.tf) : null;
+    // Supertrend и UT Bot прескачат от другата страна на цената: там линията се прекъсва, вместо да се рисува отвесна черта.
+    const flips = op.ind === "st" || op.ind === "ut";
+    const values = [];
+    let side = 0;
+    for (let i = from; i < s.n; i++) {
+      const k = map ? map[i] : i;
+      let x = k >= 0 ? v[k] : null;
+      if (!Number.isFinite(x)) x = null;
+      if (flips && x !== null) {
+        const now = s.c[i] >= x ? 1 : -1;
+        if (side && now !== side) { values.push(null); side = now; continue; }
+        side = now;
+      }
+      values.push(x);
+    }
+    const label = def.label(p, line) + (ser !== s ? " · " + (FX.TIMEFRAMES[ser.tf] ? FX.TIMEFRAMES[ser.tf].label || ser.tf : ser.tf) : "");
+    return { key: JSON.stringify([op.ind, p, line, ser.tf]), label, values };
+  }
+
+  function exitPrice(tr) {
+    const parts = (tr.parts || []).filter((x) => Number.isFinite(x.px));
+    const w = parts.reduce((a, x) => a + x.w, 0);
+    return w > 0 ? parts.reduce((a, x) => a + x.w * x.px, 0) / w : null;
+  }
+
+  /** input: { now, prices: {PAIR: {M15, H1, D1}}, quotes, id: "key-TF", pair, bars, keep } → свещи, сделки на стратегията и линиите ѝ. */
+  TP.chart = function (text) {
+    const input = JSON.parse(text);
+    const [key, tf] = split(input.id), strat = strategies[key];
+    if (!strat || !strat.tfs.includes(tf)) return JSON.stringify({ error: "Няма стратегия " + input.id });
+    const engine = new FX.Engine(input.prices || {}, input.quotes || {}, { keepIds: input.keep || [] }).build(input.now);
+    const s = engine.get(input.pair, tf);
+    if (!s) return JSON.stringify({ error: "Няма достатъчно свещи за тази графика." });
+    const n = Math.min(input.bars || 240, s.n), from = s.n - n, start = s.t[from];
+    const bars = [];
+    for (let i = from; i < s.n; i++) bars.push([s.t[i], s.o[i], s.h[i], s.l[i], s.c[i]]);
+    const res = engine.trades(strat, tf, [input.pair]);
+    const trades = res.trades.filter((t) => t.pair === input.pair && (t.exit_time || input.now) >= start && (t.fill_time || t.status === "pending"))
+      .map((t) => ({ id: t.id, status: t.status, dir: num(t.dir), signal_time: t.signal_time, fill_time: num(t.fill_time), fill_price: num(t.fill_price),
+        exit_time: num(t.exit_time), exit_price: num(exitPrice(t)), stop0: num(t.stop0), stop: num(t.stop), tp1: num(t.tp1), tp2: num(t.tp2), r: num(t.r),
+        reason: t.reason || null, orders: (t.orders || []).map(order) }));
+    const lines = [], seen = {}, hidden = {};
+    const hide = (op) => {
+      const def = FX.BUILDER_IND[op.ind];
+      try { hidden[def ? def.label(op.p || def.params.map((x) => x[1]), op.line || (def.lines ? def.lines[0] : null)) : op.ind] = 1; } catch (e) { hidden[op.ind] = 1; }
+    };
+    const ops = strat.spec ? operands(strat.spec) : CODED_LINES[strat.key] || [];
+    if (ops.length) {
+      const lo = Math.min(...bars.map((b) => b[3])), hi = Math.max(...bars.map((b) => b[2])), pad = (hi - lo) * 0.5;
+      for (const op of ops) {
+        let line = null;
+        try { line = overlay(op, s, from); } catch (e) { line = null; }
+        if (!line) { hide(op); continue; }
+        if (seen[line.key]) continue;
+        seen[line.key] = 1;
+        const vals = line.values.filter((x) => x !== null);
+        // Само линии в мащаба на цената.
+        if (!vals.length || vals.some((x) => x < lo - pad || x > hi + pad)) { delete seen[line.key]; hide(op); continue; }
+        lines.push({ label: line.label, values: line.values });
+      }
+    }
+    const q = (input.quotes || {})[input.pair];
+    return JSON.stringify({ pair: input.pair, tf, strategy: strat.name, bars, trades, lines, coded: !ops.length, hidden: Object.keys(hidden),
+      quote: q ? num(q.price) : null, digits: s.info ? s.info.digits : null });
+  };
+
   /** Превод на заглавие от календара: [на български, обяснение]. */
   TP.news = function (text) {
     const titles = JSON.parse(text);

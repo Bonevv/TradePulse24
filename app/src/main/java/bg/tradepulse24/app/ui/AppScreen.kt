@@ -62,7 +62,8 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
     }
     val content: @Composable (Modifier) -> Unit = { modifier ->
         Box(modifier) {
-            when (tab) {
+            if (state.chartSignal != null) ChartScreen(state, vm)
+            else when (tab) {
                 Tab.SIGNALS -> SignalsScreen(state, vm, openSettings = { tabFlow.value = Tab.SETTINGS }, openAsk = { tabFlow.value = Tab.ASK })
                 Tab.NEWS -> NewsScreen(state, vm)
                 Tab.ASK -> AskScreen(state, vm)
@@ -75,7 +76,7 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, floatingActionButton = stopButton, contentWindowInsets = WindowInsets.safeDrawing) { padding ->
             Row(Modifier.fillMaxSize().padding(padding)) {
                 NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    for (t in Tab.entries) NavigationRailItem(selected = tab == t, onClick = { tabFlow.value = t }, icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 11.sp) })
+                    for (t in Tab.entries) NavigationRailItem(selected = tab == t, onClick = { vm.closeChart(); tabFlow.value = t }, icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 11.sp) })
                 }
                 content(Modifier.weight(1f).fillMaxSize())
             }
@@ -87,7 +88,7 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
             contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
             bottomBar = {
                 NavigationBar {
-                    for (t in Tab.entries) NavigationBarItem(selected = tab == t, onClick = { tabFlow.value = t }, icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 10.sp, maxLines = 1) })
+                    for (t in Tab.entries) NavigationBarItem(selected = tab == t, onClick = { vm.closeChart(); tabFlow.value = t }, icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 10.sp, maxLines = 1) })
                 }
             },
         ) { padding -> content(Modifier.fillMaxSize().padding(padding)) }

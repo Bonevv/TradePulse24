@@ -32,7 +32,8 @@ object Speech {
     }
 
     private val REASONS = mapOf("tp" to "цел", "tp1" to "първа цел", "tp2" to "втора цел", "stop" to "стоп", "be" to "стоп на входа", "trail" to "плъзгащ стоп",
-        "time" to "изтекло време", "session" to "край на сесията", "eod" to "край на деня", "exit" to "сигнал за изход", "cancel" to "отмяна", "expired" to "изтекла поръчка")
+        "time" to "изтекло време", "session" to "край на сесията", "eod" to "край на деня", "exit" to "сигнал за изход", "cancel" to "отмяна", "expired" to "изтекла поръчка",
+        "sl" to "стоп", "signal" to "сигнал за изход", "reverse" to "обратен сигнал")
 
     fun reason(code: String?): String = REASONS[code ?: ""] ?: (code ?: "")
 
@@ -95,21 +96,44 @@ object Speech {
 
     private fun eventName(e: CalendarEvent) = e.titleBg.ifEmpty { e.title }
 
-    fun reminder(e: CalendarEvent, now: Long): Text {
+    /** Сигналите, които новината засяга (текущите, по валутите на инструмента). */
+    private fun touched(e: CalendarEvent, signals: List<Signal>) = signals.filter { it.current && Impact.sign(it.pair, e.currency) != 0 }
+
+    /** signals — текущите сигнали: към напомнянето се добавя как новината засяга всеки от тях. */
+    fun reminder(e: CalendarEvent, now: Long, signals: List<Signal> = emptyList()): Text {
         val minutes = ((e.time - now + 30) / 60).coerceAtLeast(0)
         val numbers = listOfNotNull(e.forecast.takeIf { it.isNotBlank() }?.let { "прогноза $it" }, e.previous.takeIf { it.isNotBlank() }?.let { "предишна $it" }).joinToString(", ")
         val spokenNumbers = listOfNotNull(e.forecast.takeIf { it.isNotBlank() }?.let { "Прогноза ${spokenValue(it)}" }, e.previous.takeIf { it.isNotBlank() }?.let { "предишна ${spokenValue(it)}" }).joinToString(", ")
+        val outlook = Impact.outlook(e)
+        val mine = touched(e, signals)
+        val lines = listOf(listOf(MarketTime.label(e.time, now), numbers).filter { it.isNotBlank() }.joinToString(" · ")) +
+            listOfNotNull(outlook?.better?.takeIf { it.isNotBlank() }, outlook?.worse?.takeIf { it.isNotBlank() }) +
+            mine.take(3).mapNotNull { sig -> Impact.forSignal(sig, e)?.let { "⚠ ${sig.pairName.ifEmpty { sig.pair }} (${sig.strategyName}): $it" } } +
+            listOfNotNull(e.aiBefore?.let { "AI: $it" })
+        val spokenMine = mine.mapNotNull { Impact.spokenForSignal(it, e) }.distinct().take(2).joinToString(" ")
         val pairs = Feeds.pairsFor(listOf(e.currency)).mapNotNull { Instruments.get(it)?.name }.joinToString(", ")
-        return Text("След $minutes мин · ${e.currency} ${eventName(e)}", listOf(MarketTime.label(e.time, now), numbers, "засяга $pairs").filter { it.isNotBlank() }.joinToString(" · "),
-            "След $minutes минути: ${e.currency}, ${eventName(e)}. ${if (spokenNumbers.isNotEmpty()) "$spokenNumbers." else ""} Внимавай с отворените позиции по $pairs.")
+        return Text("След $minutes мин · ${e.currency} ${eventName(e)}", lines.joinToString("\n"),
+            listOf("След $minutes минути: ${e.currency}, ${eventName(e)}.", if (spokenNumbers.isNotEmpty()) "$spokenNumbers." else "", Impact.spokenRule(e),
+                spokenMine.ifBlank { "Внимавай с отворените позиции по $pairs." }).filter { it.isNotBlank() }.joinToString(" "))
     }
 
-    fun result(e: CalendarEvent, surprise: Surprise?): Text {
+    fun result(e: CalendarEvent, surprise: Surprise?, signals: List<Signal> = emptyList()): Text {
         val head = "${e.currency} ${eventName(e)}: ${e.actual}"
         val vs = listOfNotNull(e.forecast.takeIf { it.isNotBlank() }?.let { "прогноза $it" }, e.previous.takeIf { it.isNotBlank() }?.let { "предишна $it" }).joinToString(", ")
         val spokenVs = listOfNotNull(e.forecast.takeIf { it.isNotBlank() }?.let { "при прогноза ${spokenValue(it)}" }, e.previous.takeIf { it.isNotBlank() }?.let { "предишна ${spokenValue(it)}" }).joinToString(", ")
-        return Text(head, listOf(vs, surprise?.text ?: "").filter { it.isNotBlank() }.joinToString(" · "),
-            "Излезе ${eventName(e)} за ${e.currency}: ${spokenValue(e.actual ?: "")}${if (spokenVs.isNotEmpty()) ", $spokenVs" else ""}. ${surprise?.text?.let { it.replaceFirstChar { c -> c.uppercase() } + "." } ?: ""}")
+        val mine = touched(e, signals)
+        val after = Impact.after(e)
+        val g = Impact.good(e)
+        val only = mine.map { it.pair }.toSet()
+        val spokenAfter = if (g == null) "" else "Обикновено това ${if (g) "поскъпва" else "поевтинява"} ${e.currency}" +
+            (if (only.isEmpty()) "." else ": " + Impact.spokenArrows(Impact.moves(e.currency), g, only) + ".")
+        val lines = listOf(listOf(vs, surprise?.text ?: "").filter { it.isNotBlank() }.joinToString(" · ")) + listOfNotNull(after) +
+            mine.take(3).mapNotNull { sig -> Impact.forSignal(sig, e)?.let { "⚠ ${sig.pairName.ifEmpty { sig.pair }} (${sig.strategyName}): $it" } } +
+            listOfNotNull(e.aiAfter?.let { "AI: $it" })
+        return Text(head, lines.filter { it.isNotBlank() }.joinToString("\n"),
+            listOf("Излезе ${eventName(e)} за ${e.currency}: ${spokenValue(e.actual ?: "")}${if (spokenVs.isNotEmpty()) ", $spokenVs" else ""}.",
+                surprise?.text?.let { it.replaceFirstChar { c -> c.uppercase() } + "." } ?: "", spokenAfter,
+                mine.mapNotNull { Impact.spokenForSignal(it, e) }.distinct().take(2).joinToString(" ")).filter { it.isNotBlank() }.joinToString(" "))
     }
 
     fun headline(h: Headline): Text {

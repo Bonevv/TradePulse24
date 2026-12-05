@@ -31,6 +31,10 @@ data class Settings(
     /** "high" — само важните (червените); "medium" — и средните. */
     val eventImpact: String = "high",
     val speakResults: Boolean = true,
+    /** Колко минути преди и след важна новина съветът за вход е „изчакай“. 0 = без пауза. */
+    val newsGuardMinutes: Int = 15,
+    /** AI обяснява сама важните новини преди и след излизането им (иска ключ за AI). Другите — с бутона „Обясни с AI“. */
+    val aiExplain: Boolean = false,
     val headlineAi: Boolean = true,
     val speakHeadlines: Boolean = true,
     val briefAuto: Boolean = true,

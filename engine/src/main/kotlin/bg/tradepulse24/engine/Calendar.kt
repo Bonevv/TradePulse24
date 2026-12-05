@@ -25,6 +25,9 @@ data class CalendarEvent(
     val explain: String = "",
     /** Откъде е резултатът: безплатният календар не го подава, затова се взима от новинарските заглавия. */
     val source: String? = null,
+    /** Обяснение от AI преди и след новината (само ако е включено в настройките или е поискано с бутона). */
+    val aiBefore: String? = null,
+    val aiAfter: String? = null,
 ) {
     val high: Boolean get() = impact == "high"
     val released: Boolean get() = !actual.isNullOrBlank()
@@ -79,7 +82,8 @@ object Calendar {
         for (e in fresh) {
             val before = old[e.id]
             val (titleBg, explain) = bg[e.title] ?: ((before?.titleBg ?: "") to (before?.explain ?: ""))
-            val merged = e.copy(titleBg = titleBg, explain = explain, actual = e.actual ?: before?.actual, source = if (e.actual != null) null else before?.source)
+            val merged = e.copy(titleBg = titleBg, explain = explain, actual = e.actual ?: before?.actual, source = if (e.actual != null) null else before?.source,
+                aiBefore = before?.aiBefore, aiAfter = before?.aiAfter)
             if (merged.released && before?.released != true) {
                 val d = diff(merged)
                 if (d != null) {

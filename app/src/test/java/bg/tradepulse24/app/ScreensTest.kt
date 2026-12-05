@@ -81,8 +81,17 @@ class ScreensTest {
         f.saveChat(listOf(ChatMessage("user", "Какво да следя днес?"), ChatMessage("assistant", "Основното събитие е докладът за заетостта в САЩ в 15:30. Внимавай с отворената позиция по USD/JPY.")))
     }
 
-    private fun shoot(name: String, tab: Tab, expect: String, action: () -> Unit = {}) {
+    private fun chartSample(): Pair<Signal, bg.tradepulse24.engine.ChartData> {
+        val data = JSON.decodeFromString(bg.tradepulse24.engine.ChartData.serializer(), javaClass.getResource("/chart-sample.json")!!.readText())
+        val last = data.trades.last { it.status == "open" }
+        val signal = Signal(last.id, "lib_ema_9_21-H1", "EMA 9/21 пресичане", data.pair, "USD/JPY", "H1", "1 час", "day", "open", signalTime = last.signalTime,
+            dir = last.dir, fillPrice = last.fillPrice, fillTime = last.fillTime, stop = last.stop, stop0 = last.stop0, tp1 = last.fillPrice!! + 2 * (last.fillPrice!! - last.stop0!!))
+        return signal to data
+    }
+
+    private fun shoot(name: String, tab: Tab, expect: String, prepare: (MainViewModel) -> Unit = {}, action: () -> Unit = {}) {
         val vm = MainViewModel(app)
+        prepare(vm)
         val flow = MutableStateFlow(tab)
         compose.setContent { TpTheme { AppScreen(vm, flow) } }
         compose.waitForIdle()
@@ -111,6 +120,10 @@ class ScreensTest {
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsRisk() = shoot("phone-7-settings-risk", Tab.SETTINGS, "Изтегли и инсталирай") {
         compose.onAllNodesWithText("Изтегли и инсталирай", substring = true)[0].performScrollTo()
     }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNewsImpact() = shoot("phone-8-news-impact", Tab.NEWS, "Твой сигнал USD/JPY")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsWait() = shoot("phone-9-signal-news", Tab.SIGNALS, "Изчакай — след")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneChart() = shoot("phone-10-chart", Tab.SIGNALS, "EMA(9)", prepare = { vm -> chartSample().let { (s, d) -> vm.showChart(s, d) } })
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletChart() = shoot("tablet-3-chart", Tab.SIGNALS, "Сделки на стратегията тук", prepare = { vm -> chartSample().let { (s, d) -> vm.showChart(s, d) } })
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletNews() = shoot("tablet-2-news", Tab.NEWS, "Нови работни места")
 }

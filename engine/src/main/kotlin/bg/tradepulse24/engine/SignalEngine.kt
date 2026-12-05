@@ -53,9 +53,8 @@ class SignalEngine private constructor(private val js: QuickJs, private val thre
 
     suspend fun info(): String = withContext(thread) { js.evaluate<String>("TP.info()", "info.js", false) }
 
-    /** Сигналите за избраните стратегии × инструменти. */
-    suspend fun run(now: Long, store: PriceStore, items: Map<String, List<String>>, keep: List<String> = emptyList()): SignalRun {
-        val pairs = items.values.flatten().toSortedSet()
+    /** {"now":…,"prices":{…},"quotes":{…} — без затварящата скоба; общото начало за run и chart. */
+    private fun prices(now: Long, store: PriceStore, pairs: Set<String>): StringBuilder {
         val quotes = store.state().quotes
         val sb = StringBuilder(4_000_000)
         sb.append("{\"now\":").append(now).append(",\"prices\":{")
@@ -73,7 +72,25 @@ class SignalEngine private constructor(private val js: QuickJs, private val thre
             if (i > 0) sb.append(',')
             sb.append('"').append(pair).append("\":{\"price\":").append(q.price).append(",\"time\":").append(q.time).append('}')
         }
-        sb.append("},\"items\":[")
+        sb.append('}')
+        return sb
+    }
+
+    private fun str(v: String) = JSON.encodeToString(kotlinx.serialization.serializer<String>(), v)
+
+    /** Графиката на сигнала: последните bars свещи от графиката на стратегията, сделките ѝ по инструмента и линиите на индикаторите. */
+    suspend fun chart(now: Long, store: PriceStore, strategyId: String, pair: String, bars: Int = 240, keep: List<String> = emptyList()): ChartData {
+        val sb = prices(now, store, setOf(pair))
+        sb.append(",\"id\":").append(str(strategyId)).append(",\"pair\":").append(str(pair)).append(",\"bars\":").append(bars)
+        sb.append(",\"keep\":[").append(keep.joinToString(",") { str(it) }).append("]}")
+        return JSON.decodeFromString(ChartData.serializer(), call("TP.chart", sb.toString()))
+    }
+
+    /** Сигналите за избраните стратегии × инструменти. */
+    suspend fun run(now: Long, store: PriceStore, items: Map<String, List<String>>, keep: List<String> = emptyList()): SignalRun {
+        val pairs = items.values.flatten().toSortedSet()
+        val sb = prices(now, store, pairs)
+        sb.append(",\"items\":[")
         items.entries.forEachIndexed { i, (id, list) ->
             if (i > 0) sb.append(',')
             sb.append("{\"id\":").append(JSON.encodeToString(kotlinx.serialization.serializer<String>(), id)).append(",\"pairs\":[")

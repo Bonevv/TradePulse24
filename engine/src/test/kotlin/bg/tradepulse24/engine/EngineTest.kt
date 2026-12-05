@@ -3,6 +3,8 @@ package bg.tradepulse24.engine
 import kotlinx.coroutines.runBlocking
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -37,6 +39,28 @@ class EngineTest {
             assertTrue("$key печели и след стрес на разходите", (e.stressR ?: -1.0) > 0)
         }
         for (key in catalog.defaults()) assertTrue(key in catalog.approved)
+    }
+
+    @Test fun chartForStrategies() = runBlocking {
+        val dir = Files.createTempDirectory("tp").toFile()
+        val store = PriceStore(dir)
+        val now = store.bars("EURUSD", "M15").last().time + 900
+        val items = catalog.items(catalog.defaults())
+        var withLines = 0
+        var t = System.currentTimeMillis()
+        for ((id, pairs) in items.entries.take(8)) {
+            val c = engine.chart(now, store, id, pairs.first(), 200)
+            assertNull("$id: ${c.error}", c.error)
+            assertEquals(id, 200, c.bars.size)
+            for (l in c.lines) assertEquals(l.label, c.bars.size, l.values.size)
+            if (c.lines.isNotEmpty()) withLines++
+            assertTrue(c.trades.all { it.fillTime == null || c.index(it.fillTime!!) >= -1 })
+            println("$id ${pairs.first()}: ${c.trades.size} сделки, линии ${c.lines.map { it.label }}, без рисуване ${c.hidden}, код ${c.coded} · ${System.currentTimeMillis() - t} ms")
+            t = System.currentTimeMillis()
+        }
+        assertTrue("поне една стратегия има линии върху цената", withLines > 0)
+        val bad = engine.chart(now, store, "няма-H1", "EURUSD")
+        assertNotNull(bad.error)
     }
 
     @Test fun signalsOnSeedHistory() = runBlocking {

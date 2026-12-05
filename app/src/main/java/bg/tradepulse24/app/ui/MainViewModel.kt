@@ -60,6 +60,12 @@ data class UiState(
     val versionCode: Int = 0,
     val downloading: Float? = null,
     val updateChecking: Boolean = false,
+    /** Новината, която AI обяснява в момента. */
+    val explaining: String? = null,
+    /** Графика на сигнал: кой сигнал, данните (свещи, сделки, линии) и дали още се смятат. */
+    val chartSignal: Signal? = null,
+    val chart: bg.tradepulse24.engine.ChartData? = null,
+    val chartLoading: Boolean = false,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -94,7 +100,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         _state.update { old -> s.copy(refreshing = old.refreshing, asking = old.asking, chatInfo = old.chatInfo, briefWorking = old.briefWorking, checking = old.checking, message = old.message,
-            downloading = old.downloading, updateChecking = old.updateChecking) }
+            downloading = old.downloading, updateChecking = old.updateChecking, explaining = old.explaining,
+            chartSignal = old.chartSignal, chart = old.chart, chartLoading = old.chartLoading) }
     }
 
     /** Докато приложението е на екрана: обновява часовника всяка минута и пуска цикъл на 5 минути. */
@@ -144,8 +151,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun readEvent(e: CalendarEvent) {
         val s = _state.value
-        val text = if (e.released) Speech.result(e, bg.tradepulse24.engine.Calendar.surprise(e, s.calendar.history)).speech else Speech.reminder(e, s.now).speech.replace(Regex("^След \\d+ минути"), "В ${bg.tradepulse24.engine.MarketTime.label(e.time, s.now)}")
-        speak(text + " " + e.explain)
+        val signals = s.run?.signals.orEmpty().filter { it.current }
+        val text = if (e.released) Speech.result(e, bg.tradepulse24.engine.Calendar.surprise(e, s.calendar.history), signals).speech
+            else Speech.reminder(e, s.now, signals).speech.replace(Regex("^След \\d+ минути"), "В ${bg.tradepulse24.engine.MarketTime.label(e.time, s.now)}")
+        val ai = if (e.released || e.time <= s.now) e.aiAfter ?: e.aiBefore else e.aiBefore
+        speak(listOfNotNull(text, e.explain.takeIf { it.isNotBlank() }, ai).joinToString(" "))
+    }
+
+    /** Графиката на сигнала: свещите на стратегията, предишните ѝ сделки и линиите на индикаторите ѝ. */
+    fun openChart(signal: Signal) {
+        _state.update { it.copy(chartSignal = signal, chart = null, chartLoading = true) }
+        viewModelScope.launch {
+            val data = try {
+                withContext(Dispatchers.IO) { app.engine.use { it.chart(nowSeconds(), app.files.store, signal.strategy, signal.pair, 300, listOf(signal.id)) } }
+            } catch (e: Throwable) {
+                bg.tradepulse24.engine.ChartData(error = e.message ?: e.javaClass.simpleName)
+            }
+            _state.update { if (it.chartSignal?.id == signal.id) it.copy(chart = data, chartLoading = false) else it }
+        }
+    }
+
+    /** Показва готова графика (и за прегледа на екраните в тестовете). */
+    fun showChart(signal: Signal, data: bg.tradepulse24.engine.ChartData) = _state.update { it.copy(chartSignal = signal, chart = data, chartLoading = false) }
+
+    fun closeChart() = _state.update { it.copy(chartSignal = null, chart = null, chartLoading = false) }
+
+    /** „Обясни с AI“ при новина от календара. */
+    fun explain(e: CalendarEvent) {
+        if (_state.value.explaining != null) return
+        _state.update { it.copy(explaining = e.id) }
+        viewModelScope.launch {
+            try {
+                Assistant(app.files, app.http, app.secrets.keys()).explain(e.id, nowSeconds())
+            } catch (x: Throwable) {
+                say("AI обяснение: " + (x.message ?: x.javaClass.simpleName))
+            } finally {
+                _state.update { it.copy(explaining = null) }
+                load()
+            }
+        }
     }
 
     fun ask(question: String, spoken: Boolean = false, focus: String? = null) {

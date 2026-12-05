@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import bg.tradepulse24.engine.Calendar
 import bg.tradepulse24.engine.CalendarEvent
 import bg.tradepulse24.engine.Headline
+import bg.tradepulse24.engine.Impact
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
 
@@ -157,10 +158,52 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
         if (e.actual == null && e.time <= state.now && state.now - e.time >= 45 * 60 && e.impact != "holiday")
             Hint("Безплатният календар не дава резултати. Търси се в новинарските заглавия — за тази новина не излезе такова.", Muted)
         surprise?.let { Hint(it.text + (it.z?.let { z -> " (z ${num(z, 1)})" } ?: ""), when (it.good) { true -> Buy; false -> Sell; null -> Muted }) }
+        ImpactBlock(e, state, open)
         if (open) {
             if (e.explain.isNotBlank()) Text(e.explain, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
-            OutlinedButton(onClick = { vm.readEvent(e) }, modifier = Modifier.padding(top = 6.dp)) { Text("🔊 Прочети") }
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { vm.readEvent(e) }) { Text("🔊 Прочети") }
+                if (state.explaining == e.id) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
+                else if (state.keys["groq"] == true || state.keys["gemini"] == true) OutlinedButton(onClick = { vm.explain(e) }) {
+                    Text(if ((if (e.released || e.time <= state.now) e.aiAfter else e.aiBefore) == null) "✨ Обясни с AI" else "✨ Обясни пак")
+                }
+            }
+            if (state.keys["groq"] != true && state.keys["gemini"] != true) Hint("За обяснение с AI добави ключ за Groq или Gemini в Настройки.", Muted)
         }
+    }
+}
+
+/**
+ * Как новината засяга валутите: по правила (винаги), твоите сигнали по засегнатите двойки и обяснение от AI, ако има.
+ * Преди новината — какво следва при по-добро и по-лошо; след нея — какво обикновено следва от излезлия резултат.
+ */
+@Composable
+private fun ImpactBlock(e: CalendarEvent, state: UiState, open: Boolean) {
+    val outlook = Impact.outlook(e) ?: return
+    val after = Impact.after(e)
+    Column(Modifier.padding(top = 6.dp)) {
+        if (after != null) {
+            Text(after, fontSize = 13.sp, color = when (Impact.good(e)) { true -> Buy; false -> Sell; null -> MaterialTheme.colorScheme.onSurfaceVariant })
+            if (open) { Hint(outlook.better); if (outlook.worse.isNotBlank()) Hint(outlook.worse) }
+        } else {
+            Text(outlook.better, fontSize = 13.sp, color = if (outlook.kind == Impact.Kind.HOLIDAY) Warn else Buy)
+            if (outlook.worse.isNotBlank()) Text(outlook.worse, fontSize = 13.sp, color = Sell)
+        }
+        val recent = e.time > state.now - 3 * 3600
+        if (recent) {
+            val mine = state.run?.signals.orEmpty().filter { it.current && Impact.sign(it.pair, e.currency) != 0 }
+            for (sig in mine.take(if (open) 6 else 2)) Impact.forSignal(sig, e)?.let {
+                Text("⚠ Твой сигнал ${sig.pairName.ifEmpty { sig.pair }} · ${sig.strategyName}: $it", fontSize = 13.sp, color = Warn, modifier = Modifier.padding(top = 2.dp))
+            }
+            if (!open && mine.size > 2) Hint("… и още ${mine.size - 2} сигнала — докосни за всички", Muted)
+        }
+        val ai = if (after != null || e.time <= state.now) e.aiAfter ?: e.aiBefore else e.aiBefore
+        if (ai != null) {
+            val label = if (ai == e.aiAfter) "AI след новината" else "AI преди новината"
+            if (open) { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Info, modifier = Modifier.padding(top = 6.dp)); Text(ai, fontSize = 13.sp, lineHeight = 19.sp) }
+            else Hint("✨ $label — докосни, за да го прочетеш", Info)
+        }
+        if (open) Hint("Обичайната реакция по правилата, не гаранция: пазарът понякога вече е заложил резултата или гледа ревизиите.", Muted)
     }
 }
 
