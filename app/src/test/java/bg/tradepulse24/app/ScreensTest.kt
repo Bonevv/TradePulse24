@@ -173,7 +173,7 @@ class ScreensTest {
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeHistory() = shoot("phone-16-trade-history", Tab.SIGNALS, "печеливши 1") { scrollTo("hist") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsAi() = shoot("phone-17-settings-ai", Tab.SETTINGS, "Ред на доставчиците") {
-        compose.onAllNodesWithText("Дневен лимит на платените заявки")[0].performScrollTo()
+        compose.onAllNodesWithText("Дневен лимит извън Groq и Gemini")[0].performScrollTo()
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsResults() = shoot("phone-18-settings-results", Tab.SETTINGS, "Официални статистики") {
         compose.onAllNodesWithText("Официални статистики")[0].performScrollTo()
@@ -182,7 +182,7 @@ class ScreensTest {
         compose.onAllNodesWithText("Статистика Канада", substring = true)[0].performScrollTo()
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsKeys() = shoot("phone-20-settings-keys", Tab.SETTINGS, "Claude (Anthropic)") {
-        compose.onAllNodesWithText("Платен AI", substring = true)[0].performScrollTo().performClick()
+        compose.onAllNodesWithText("Още AI", substring = true)[0].performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Claude (Anthropic)")[0].performScrollTo()
     }

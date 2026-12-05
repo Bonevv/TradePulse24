@@ -211,7 +211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val answer = withContext(Dispatchers.IO) { Assistant(app.files, app.http, app.secrets.keys()).ask(q, nowSeconds(), focus) }
-                _state.update { it.copy(chatInfo = "${AiClient.NAMES[answer.provider]} · ${answer.model}" + if (answer.paid) " · платена" else "") }
+                _state.update { it.copy(chatInfo = "${AiClient.NAMES[answer.provider]} · ${answer.model} · " + (COST[answer.provider] ?: Cost.FREE).label) }
                 load()
                 if (spoken || _state.value.settings.speakAnswers) voice.say(answer.text, _state.value.settings.speechRate, flush = true)
             } catch (e: Throwable) {

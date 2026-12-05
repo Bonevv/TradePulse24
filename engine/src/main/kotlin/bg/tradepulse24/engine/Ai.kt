@@ -293,7 +293,7 @@ class AiClient(
     /** За бутона „Провери“ в Настройки: истинска кратка заявка. */
     fun check(provider: String, now: Long): String {
         val answer = complete(listOf(ChatMessage("user", "Отговори само с думата: готово")), now, maxTokens = 400, temperature = 0.0, only = provider)
-        return "Работи. Модел: ${answer.model}. Отговор: ${answer.text.take(40)}" + if (answer.paid) " · платена заявка" else ""
+        return "Работи. Модел: ${answer.model}. Отговор: ${answer.text.take(40)}" + if (answer.paid) " · брои се в дневния лимит" else ""
     }
 }
 

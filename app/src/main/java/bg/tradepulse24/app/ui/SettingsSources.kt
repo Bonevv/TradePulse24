@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import bg.tradepulse24.app.Secrets
 import bg.tradepulse24.engine.AiClient
 import bg.tradepulse24.engine.Claude
@@ -42,39 +43,71 @@ import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.Results
 import bg.tradepulse24.engine.Settings
 
-internal data class KeyInfo(val name: String, val title: String, val why: String, val url: String, val urlText: String)
+/** Цена на услугата — показва се до всеки ключ и в реда на AI доставчиците. */
+internal enum class Cost(val label: String, val color: Color) {
+    FREE("безплатно", Buy),
+    PARTLY("частично безплатно", Info),
+    PAID("платено", Medium),
+    CHECK("цената не е потвърдена", Muted),
+    DEPENDS("зависи от услугата", Muted),
+}
+
+internal data class KeyInfo(val name: String, val title: String, val cost: Cost, val price: String, val why: String, val url: String, val urlText: String)
 
 private data class KeyGroup(val id: String, val title: String, val hint: String, val keys: List<KeyInfo>, val open: Boolean)
 
 private val KEY_GROUPS = listOf(
-    KeyGroup("prices", "Цени", "Нужен е поне един. Без него сигналите спират.", listOf(
-        KeyInfo(Secrets.TIINGO, "Tiingo — цени (основен)", "Безплатно: 50 заявки на час, 1000 на ден. Стига за 8 инструмента на 15 минути.", "https://www.tiingo.com/account/api/token", "tiingo.com → Account → API Token"),
-        KeyInfo(Secrets.TWELVE, "Twelve Data — цени (резерв + дневни свещи)", "Безплатно: 800 заявки на ден, 8 в минута.", "https://twelvedata.com/account/api-keys", "twelvedata.com → API Keys"),
+    KeyGroup("prices", "Цени", "Нужен е поне един. И двата имат безплатен план.", listOf(
+        KeyInfo(Secrets.TIINGO, "Tiingo — цени (основен)", Cost.FREE, "Безплатен план: 50 заявки на час, 1000 на ден — стига за 8 инструмента на 15 минути.",
+            "Основният източник на цени.", "https://www.tiingo.com/account/api/token", "tiingo.com → Account → API Token"),
+        KeyInfo(Secrets.TWELVE, "Twelve Data — цени (резерв + дневни свещи)", Cost.FREE, "Безплатен план: 800 заявки на ден, 8 в минута.",
+            "Резерв за цените и дневните свещи.", "https://twelvedata.com/account/api-keys", "twelvedata.com → API Keys"),
     ), true),
-    KeyGroup("free-ai", "Безплатен AI", "За превода и оценката на заглавията (много заявки) — само тези два. И за въпросите, ако няма платен.", listOf(
-        KeyInfo(Secrets.GROQ, "Groq", "Безплатно, бърз. Ключът започва с gsk_.", "https://console.groq.com/keys", "console.groq.com → API Keys"),
-        KeyInfo(Secrets.GEMINI, "Gemini", "Безплатно от Google AI Studio.", "https://aistudio.google.com/apikey", "aistudio.google.com → Get API key"),
+    KeyGroup("free-ai", "Безплатен AI", "За превода и оценката на заглавията (много заявки) — само тези два. И за въпросите, ако няма друг.", listOf(
+        KeyInfo(Secrets.GROQ, "Groq", Cost.FREE, "Безплатно, с дневен лимит на заявките. Без карта.",
+            "Бърз. Ключът започва с gsk_.", "https://console.groq.com/keys", "console.groq.com → API Keys"),
+        KeyInfo(Secrets.GEMINI, "Gemini", Cost.FREE, "Безплатно, с дневен лимит. При безплатния план Google може да ползва заявките за подобряване на продуктите си.",
+            "От Google AI Studio.", "https://aistudio.google.com/apikey", "aistudio.google.com → Get API key"),
     ), true),
-    KeyGroup("paid-ai", "Платен AI (по желание)", "Само за въпросите към Пулс, „Обясни с AI“ и сутрешния обзор — по реда в раздел AI, с дневен лимит. Плащаш директно на услугата.", listOf(
-        KeyInfo(AiClient.OPENAI, "OpenAI (ChatGPT)", "Плащане според използването. Автоматично: най-новият „mini“ модел.", "https://platform.openai.com/api-keys", "platform.openai.com → API keys"),
-        KeyInfo(AiClient.CLAUDE, "Claude (Anthropic)", "Плащане според използването. По подразбиране ${Claude.DEFAULT_MODEL} — най-способният и най-скъп; по-евтини: ${Claude.CHEAPER.joinToString(", ")}.", "https://console.anthropic.com/settings/keys", "console.anthropic.com → API Keys"),
-        KeyInfo(AiClient.MISTRAL, "Mistral", "Има безплатен план „Experiment“ с ограничения. По подразбиране mistral-small-latest.", "https://console.mistral.ai/api-keys", "console.mistral.ai → API Keys"),
-        KeyInfo(AiClient.DEEPSEEK, "DeepSeek", "Евтин, с предплащане. По подразбиране deepseek-chat.", "https://platform.deepseek.com/api_keys", "platform.deepseek.com → API keys"),
-        KeyInfo(AiClient.XAI, "xAI (Grok)", "Плащане според използването. Автоматично: най-новият бърз модел.", "https://console.x.ai", "console.x.ai → API Keys"),
-        KeyInfo(AiClient.OPENROUTER, "OpenRouter", "Един ключ за много модели. По подразбиране openrouter/auto; моделите с „:free“ са безплатни.", "https://openrouter.ai/keys", "openrouter.ai → Keys"),
-        KeyInfo(AiClient.CUSTOM, "Друг (съвместим с OpenAI)", "Всяка услуга с адрес …/chat/completions. Адресът и моделът се задават в раздел AI.", "", ""),
+    KeyGroup("paid-ai", "Още AI (по желание)", "Повечето са платени — до всеки пише цената. Ползват се само за въпросите към Пулс, „Обясни с AI“ и сутрешния обзор, по реда в раздел AI и с дневен лимит.", listOf(
+        KeyInfo(AiClient.OPENAI, "OpenAI (ChatGPT)", Cost.PAID, "Само с предплатени кредити (карта). Плащаш според използването.",
+            "Автоматично: най-новият „mini“ модел.", "https://platform.openai.com/api-keys", "platform.openai.com → API keys"),
+        KeyInfo(AiClient.CLAUDE, "Claude (Anthropic)", Cost.PAID, "Само с предплатени кредити (карта). Плащаш според използването.",
+            "По подразбиране ${Claude.DEFAULT_MODEL} — най-способният и най-скъп; по-евтини: ${Claude.CHEAPER.joinToString(", ")}.", "https://console.anthropic.com/settings/keys", "console.anthropic.com → API Keys"),
+        KeyInfo(AiClient.MISTRAL, "Mistral", Cost.PARTLY, "Безплатен план „Experiment“ с ниски лимити (иска телефонен номер); над него — плащане според използването.",
+            "По подразбиране mistral-small-latest.", "https://console.mistral.ai/api-keys", "console.mistral.ai → API Keys"),
+        KeyInfo(AiClient.DEEPSEEK, "DeepSeek", Cost.PAID, "Предплащане: зареждаш сума. Много евтин.",
+            "По подразбиране deepseek-chat.", "https://platform.deepseek.com/api_keys", "platform.deepseek.com → API keys"),
+        KeyInfo(AiClient.XAI, "xAI (Grok)", Cost.PAID, "Предплатени кредити. Плащаш според използването.",
+            "Автоматично: най-новият бърз модел.", "https://console.x.ai", "console.x.ai → API Keys"),
+        KeyInfo(AiClient.OPENROUTER, "OpenRouter", Cost.PARTLY, "Ключът е безплатен. Безплатни са само моделите с „:free“ в името (с дневен лимит); другите искат кредити.",
+            "Един ключ за много модели. По подразбиране openrouter/auto — той е платен; за безплатно впиши модел с „:free“.", "https://openrouter.ai/keys", "openrouter.ai → Keys"),
+        KeyInfo(AiClient.CUSTOM, "Друг (съвместим с OpenAI)", Cost.DEPENDS, "Зависи от услугата, която впишеш.",
+            "Всяка услуга с адрес …/chat/completions. Адресът и моделът се задават в раздел AI.", "", ""),
     ), false),
     KeyGroup("data", "Данни (по желание)", "Резултати от календара и още новини. Всичко работи и без тях.", listOf(
-        KeyInfo(DataKeys.JBLANKED, "JBlanked — резултати от календара", "Готови резултати за събитията на ForexFactory. Пита се само когато има излязла новина без резултат.", "https://www.jblanked.com/news/api/docs/calendar/", "jblanked.com → News API"),
-        KeyInfo(DataKeys.FMP, "FMP — икономически календар", "Резултати с точен час. Безплатният план може да не включва календара — „Провери“ ще покаже.", "https://site.financialmodelingprep.com/developer/docs", "financialmodelingprep.com → API key"),
-        KeyInfo(DataKeys.FINNHUB, "Finnhub — Forex новини", "Безплатно: 60 заявки в минута. Включи го и в Източници на заглавия.", "https://finnhub.io/dashboard", "finnhub.io → Dashboard"),
-        KeyInfo(DataKeys.ALPHA_VANTAGE, "Alpha Vantage — новини с тон", "Безплатно: 25 заявки на ден; приложението пита най-много на 2 часа.", "https://www.alphavantage.co/support/#api-key", "alphavantage.co → Get free API key"),
+        KeyInfo(DataKeys.JBLANKED, "JBlanked — резултати от календара", Cost.CHECK, "Не успях да проверя цената им — виж в сайта. „Провери“ показва дали ключът работи.",
+            "Готови резултати за събитията на ForexFactory. Пита се само когато има излязла новина без резултат.", "https://www.jblanked.com/news/api/docs/calendar/", "jblanked.com → News API"),
+        KeyInfo(DataKeys.FMP, "FMP — икономически календар", Cost.CHECK, "Има безплатен план, но календарът може да е само в платения. „Провери“ ще покаже.",
+            "Резултати с точен час.", "https://site.financialmodelingprep.com/developer/docs", "financialmodelingprep.com → API key"),
+        KeyInfo(DataKeys.FINNHUB, "Finnhub — Forex новини", Cost.FREE, "Безплатен план: 60 заявки в минута.",
+            "Включи го и в Източници на заглавия.", "https://finnhub.io/dashboard", "finnhub.io → Dashboard"),
+        KeyInfo(DataKeys.ALPHA_VANTAGE, "Alpha Vantage — новини с тон", Cost.FREE, "Безплатен план: 25 заявки на ден; приложението пита най-много на 2 часа.",
+            "Включи го и в Източници на заглавия.", "https://www.alphavantage.co/support/#api-key", "alphavantage.co → Get free API key"),
     ), false),
 )
 
+/** Цената по име на ключа или доставчика. */
+internal val COST: Map<String, Cost> = KEY_GROUPS.flatMap { it.keys }.associate { it.name to it.cost }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun KeysSection(state: UiState, vm: MainViewModel) {
     val context = LocalContext.current
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (c in listOf(Cost.FREE, Cost.PARTLY, Cost.PAID, Cost.CHECK)) Pill(c.label, c.color)
+    }
+    Hint("Цените са според сайтовете на услугите и може да се променят. „Провери“ до ключа прави истинска заявка.")
     for (g in KEY_GROUPS) {
         var open by rememberSaveable(g.id) { mutableStateOf(g.open || g.keys.any { state.keys[it.name] == true }) }
         val saved = g.keys.count { state.keys[it.name] == true }
@@ -116,10 +149,14 @@ internal fun AiOrderSection(state: UiState, vm: MainViewModel) {
         Column(Modifier.padding(vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${i + 1}.", color = Muted, modifier = Modifier.width(26.dp))
-                Text(AiClient.NAMES[p] ?: p, fontWeight = if (has) FontWeight.SemiBold else FontWeight.Normal, color = if (has) androidx.compose.material3.MaterialTheme.colorScheme.onSurface else Muted)
-                Pill(if (free) "безплатен" else "платен", if (free) Buy else Info, Modifier.padding(start = 6.dp))
-                if (!has) Hint("  няма ключ")
-                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(AiClient.NAMES[p] ?: p, fontWeight = if (has) FontWeight.SemiBold else FontWeight.Normal, color = if (has) androidx.compose.material3.MaterialTheme.colorScheme.onSurface else Muted)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val cost = COST[p] ?: if (free) Cost.FREE else Cost.PAID
+                        Pill(cost.label, cost.color)
+                        Hint(if (has) "  ключът е запазен" else "  няма ключ", if (has) Buy else Muted)
+                    }
+                }
                 TextButton(onClick = { set { it.copy(aiOrder = order.move(i, -1)) } }, enabled = i > 0) { Text("↑") }
                 TextButton(onClick = { set { it.copy(aiOrder = order.move(i, 1)) } }, enabled = i < order.size - 1) { Text("↓") }
             }
@@ -138,11 +175,12 @@ internal fun AiOrderSection(state: UiState, vm: MainViewModel) {
         }
     }
     HorizontalDivider(Modifier.padding(vertical = 8.dp))
-    Text("Дневен лимит на платените заявки", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    Text("Дневен лимит извън Groq и Gemini", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (n in listOf(20, 50, 100, 200, 500)) FilterChip(s.paidAiLimit == n, { set { it.copy(paidAiLimit = n) } }, label = { Text("$n") })
     }
-    Hint("Днес: ${state.paidToday} от ${s.paidAiLimit}. При лимита въпросите минават на безплатните (ако има ключ). Броячът се нулира в полунощ по София.",
+    Hint("Днес: ${state.paidToday} от ${s.paidAiLimit}. Броят се заявките към всички освен Groq и Gemini (и към безплатната част на Mistral и OpenRouter). " +
+        "При лимита въпросите минават на Groq/Gemini (ако има ключ). Броячът се нулира в полунощ по София.",
         if (state.paidToday >= s.paidAiLimit) Warn else Muted)
 }
 
@@ -161,6 +199,7 @@ internal fun ResultsSection(state: UiState, vm: MainViewModel) {
             Column(Modifier.weight(1f)) {
                 Text(Results.NAMES[r] ?: r, fontSize = 14.sp, color = if (on) androidx.compose.material3.MaterialTheme.colorScheme.onSurface else Muted)
                 Hint(Results.HINTS[r].orEmpty())
+                if (r == Results.API) Hint("Цената на JBlanked и FMP не е потвърдена — виж до ключовете им.")
                 if (on && needsKey) Hint("Няма ключ за JBlanked или FMP — пропуска се.", Warn)
             }
             TextButton(onClick = { set { it.copy(resultOrder = order.move(i, -1)) } }, enabled = i > 0) { Text("↑") }
@@ -177,6 +216,10 @@ internal fun FeedsSection(state: UiState, vm: MainViewModel) {
     val s = state.settings
     fun set(change: (Settings) -> Settings) = vm.updateSettings(change)
     fun change(id: String, f: (Feed) -> Feed) = set { cur -> cur.copy(feeds = cur.feeds.map { if (it.id == id) f(it) else it }) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Pill(Cost.FREE.label, Cost.FREE.color)
+        Hint("  Всички RSS източници са безплатни и без ключ. Finnhub и Alpha Vantage искат ключ (безплатен план).")
+    }
     for ((kind, title) in Feeds.KINDS) {
         val list = s.feeds.filter { it.kind == kind }
         if (list.isEmpty()) continue
@@ -227,7 +270,7 @@ private fun FeedRow(f: Feed, state: UiState, onEnable: (Boolean) -> Unit, onUrl:
             Column(Modifier.weight(1f)) {
                 Text(f.name + (if (f.custom) " · твой" else "") + (if (f.edited) " · сменен адрес" else ""), fontSize = 14.sp)
                 when {
-                    missingKey -> Hint("Нужен е ключ (Ключове → Данни).", if (f.enabled) Warn else Muted)
+                    missingKey -> Hint("Нужен е ключ — безплатен план (Ключове → Данни).", if (f.enabled) Warn else Muted)
                     st != null -> Hint(if (st.ok) "OK · ${st.count} заглавия · ${MarketTime.label(st.at, state.now)}" else "Грешка: ${st.error}", if (st.ok) Muted else Warn)
                     !f.checked -> Hint("Адресът не е проверен — включи го и виж дали отговаря.", Muted)
                 }

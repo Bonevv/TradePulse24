@@ -178,6 +178,8 @@ internal fun KeyField(k: KeyInfo, saved: Boolean, checking: Boolean, vm: MainVie
             Text(k.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Pill(if (saved) "запазен" else "липсва", if (saved) Buy else Muted)
         }
+        Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) { Pill(k.cost.label, k.cost.color) }
+        Hint(k.price, MaterialTheme.colorScheme.onSurfaceVariant)
         Hint(k.why)
         TextButton(onClick = open) { Text("Вземи ключ: ${k.urlText} →", fontSize = 13.sp) }
         OutlinedTextField(value, { value = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
