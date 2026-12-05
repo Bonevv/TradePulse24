@@ -117,6 +117,105 @@ class TwelveData(private val http: Http, private val key: String) {
     }
 }
 
+/**
+ * Източниците на цени. Безплатни: Tiingo, Twelve Data, OANDA (демо сметка). Платен: Polygon / Massive.
+ * Първият включен с ключ е основен, другите — резерв при отказ или лимит.
+ */
+object PriceSources {
+    const val TIINGO = "tiingo"
+    const val TWELVE = "twelve"
+    const val OANDA = DataKeys.OANDA
+    const val POLYGON = DataKeys.POLYGON
+    val ALL = listOf(TIINGO, TWELVE, OANDA, POLYGON)
+    val DEFAULT_ORDER = ALL
+    val FREE = setOf(TIINGO, TWELVE, OANDA)
+    val NAMES = mapOf(TIINGO to "Tiingo", TWELVE to "Twelve Data", OANDA to "OANDA", POLYGON to "Polygon / Massive")
+
+    fun normalize(order: List<String>): List<String> = (order.filter { it in ALL } + ALL).distinct()
+}
+
+/**
+ * OANDA v20: 15-минутни свещи (средна цена). Демо сметката е безплатна; ключът е „Personal Access Token“ от сметката.
+ * Демо и истинска сметка са на различни адреси — токенът на едната не работи на другата.
+ */
+class Oanda(private val http: Http, private val key: String, private val live: Boolean = false) {
+    val host: String get() = if (live) "https://api-fxtrade.oanda.com" else "https://api-fxpractice.oanda.com"
+
+    fun m15(instrument: Instrument, last: Long?, now: Long): Fetched {
+        var url = "$host/v3/instruments/${symbol(instrument)}/candles?granularity=M15&price=M"
+        url += if (last == null) "&count=5000" else "&from=" + enc(Instant.ofEpochSecond(last).toString()) + "&count=" + fetchSize(last, now, 900, 120)
+        val response = http.get(url, mapOf("Authorization" to "Bearer ${key.trim()}", "Accept-Datetime-Format" to "RFC3339"))
+        checkHttp("OANDA", response)
+        return parse(response.body, now)
+    }
+
+    companion object {
+        fun symbol(instrument: Instrument) = instrument.key.take(3) + "_" + instrument.key.drop(3)
+
+        fun parse(body: String, now: Long): Fetched {
+            val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: throw RuntimeException("Непонятен отговор от OANDA")
+            root["errorMessage"]?.jsonPrimitive?.contentOrNull?.let { throw RuntimeException("OANDA: $it") }
+            val bars = ArrayList<Bar>()
+            var last: Pair<Long, Double>? = null
+            for (row in (root["candles"] as? JsonArray) ?: JsonArray(emptyList())) {
+                val o = row as? JsonObject ?: continue
+                val t = o["time"]?.jsonPrimitive?.contentOrNull?.let { runCatching { Instant.parse(it).epochSecond }.getOrNull() } ?: continue
+                val mid = o["mid"] as? JsonObject ?: continue
+                fun v(n: String) = mid[n]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                val op = v("o") ?: continue; val hi = v("h") ?: continue; val lo = v("l") ?: continue; val cl = v("c") ?: continue
+                if (last == null || t >= last.first) last = t to cl
+                val complete = o["complete"]?.jsonPrimitive?.contentOrNull != "false"
+                if (!complete || t + 900 > now) continue
+                bars.add(bar(t, op, maxOf(hi, op, cl), minOf(lo, op, cl), cl))
+            }
+            bars.sortBy { it[0] }
+            return Fetched(bars, last?.second, last?.first)
+        }
+    }
+}
+
+/**
+ * Polygon.io (вече и Massive): агрегати по 15 минути за C:EURUSD и т.н. Платен план за валутите в реално време.
+ * Форматът е по документацията им — не е проверен с истински ключ.
+ */
+class Polygon(private val http: Http, private val key: String) {
+    fun m15(instrument: Instrument, from: Long, now: Long): Fetched {
+        val day = DateTimeFormatter.ISO_LOCAL_DATE
+        val url = "https://api.polygon.io/v2/aggs/ticker/C:${instrument.key}/range/15/minute/" +
+            LocalDate.ofEpochDay(Math.floorDiv(from, 86400L)).format(day) + "/" + LocalDate.ofEpochDay(Math.floorDiv(now, 86400L)).format(day) +
+            "?adjusted=true&sort=asc&limit=50000"
+        val response = http.get(url, mapOf("Authorization" to "Bearer ${key.trim()}"))
+        checkHttp("Polygon", response)
+        return parse(response.body, now)
+    }
+
+    companion object {
+        fun parse(body: String, now: Long): Fetched {
+            val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: throw RuntimeException("Непонятен отговор от Polygon")
+            val status = root["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (status.equals("ERROR", true) || status.equals("NOT_AUTHORIZED", true)) {
+                val message = (root["error"] ?: root["message"])?.jsonPrimitive?.contentOrNull ?: status
+                if (Regex("exceeded|too many|limit", RegexOption.IGNORE_CASE).containsMatchIn(message)) throw RateLimited("Polygon: $message")
+                if (status.equals("NOT_AUTHORIZED", true)) throw KeyRejected("Polygon не дава тези данни с този план ($message)")
+                throw RuntimeException("Polygon: $message")
+            }
+            val bars = ArrayList<Bar>()
+            var last: Pair<Long, Double>? = null
+            for (row in (root["results"] as? JsonArray) ?: JsonArray(emptyList())) {
+                val o = row as? JsonObject ?: continue
+                val t = (o["t"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: continue).toLong() / 1000
+                fun v(n: String) = o[n]?.jsonPrimitive?.doubleOrNull
+                val op = v("o") ?: continue; val hi = v("h") ?: continue; val lo = v("l") ?: continue; val cl = v("c") ?: continue
+                if (last == null || t >= last.first) last = t to cl
+                if (t + 900 > now) continue
+                bars.add(bar(t, op, maxOf(hi, op, cl), minOf(lo, op, cl), cl))
+            }
+            bars.sortBy { it[0] }
+            return Fetched(bars, last?.second, last?.first)
+        }
+    }
+}
+
 /** До кога да не се пита източникът след отказ: дневен лимит — до полунощ UTC, часов — до следващия час, минутен — около минута. */
 fun limitUntil(source: String, message: String, now: Long): Long {
     val m = message.lowercase()

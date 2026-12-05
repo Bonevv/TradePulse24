@@ -72,7 +72,19 @@ class ScreensTest {
             CalendarEvent("e2", now - 3600, "EUR", "CPI Flash Estimate y/y", "high", "2.1%", "2.0%", "2.4%", "Инфлация (бърза оценка)", "Ключово за ЕЦБ."),
             CalendarEvent("e3", now + 86400, "JPY", "BOJ Policy Rate", "medium", "0.75%", "0.5%", null, "Лихва на Японската централна банка", ""),
         )
-        writeAtomic(f.calendar, JSON.encodeToString(CalendarState.serializer(), CalendarState(events, now, now)))
+        // Следващата седмица: решение на ФЕД (вградени дати) и инфлация във Великобритания (ONS).
+        val nextWeek = bg.tradepulse24.engine.CalendarNav.range(bg.tradepulse24.engine.CalendarNav.Mode.WEEK, now, 1).first
+        val later = listOf(
+            CalendarEvent("e4", nextWeek + 2 * 86400 + 21 * 3600, "USD", "Federal Funds Rate", "high", titleBg = "Лихвено решение на ФЕД", src = "banks"),
+            CalendarEvent("e5", nextWeek + 86400 + 9 * 3600, "GBP", "CPI y/y", "high", titleBg = "Инфлация (Великобритания)", src = "ons"),
+            CalendarEvent("e6", nextWeek + 3 * 86400 + 5 * 3600, "JPY", "BOJ Policy Rate", "high", titleBg = "Лихва на Японската централна банка", src = "banks", tentative = true),
+        )
+        val sources = mapOf(
+            "forexfactory" to bg.tradepulse24.engine.SourceStatus(now - 600, now - 600, 106),
+            "ons" to bg.tradepulse24.engine.SourceStatus(now - 3000, now - 3000, 14),
+            "banks" to bg.tradepulse24.engine.SourceStatus(now - 3000, now - 3000, 6),
+        )
+        writeAtomic(f.calendar, JSON.encodeToString(CalendarState.serializer(), CalendarState(events + later, now, now, sources = sources)))
         val headlines = listOf(
             Headline("h1", "fxstreet", "FXStreet", "Gold hits record as Fed cut bets rise", "https://example.com", now - 1200, currencies = listOf("XAU", "USD"), titleBg = "Златото на рекорд при залози за понижение от Фед", impact = "high", tone = mapOf("XAU" to 1, "USD" to -1), why = "По-ниски лихви подкрепят златото."),
             Headline("h2", "ecb", "ЕЦБ", "ECB publishes Financial Stability Review", "", now - 5000, currencies = listOf("EUR")),
@@ -113,10 +125,20 @@ class ScreensTest {
         return s to d.copy(panels = listOf(panel))
     }
 
+    /** Отваря страница от Настройки по заглавието ѝ. */
+    private fun page(title: String) { compose.onAllNodesWithText(title)[0].performScrollTo().performClick(); compose.waitForIdle() }
+
     /** Списъкът със сигналите е мързелив: първо се превърта до реда с ключа. */
     private fun scrollTo(key: String) { compose.onAllNodes(hasScrollToKeyAction())[0].performScrollToKey(key); compose.waitForIdle() }
 
-    private fun shoot(name: String, tab: Tab, expect: String, prepare: (MainViewModel) -> Unit = {}, action: () -> Unit = {}) {
+    /** Най-горният прозорец (диалог) — рисува се отделно, защото не е част от екрана на приложението. */
+    private fun topWindow(): android.view.View? = runCatching {
+        val wmg = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
+        val f = wmg.javaClass.getDeclaredField("mViews").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST") (f.get(wmg) as List<android.view.View>).lastOrNull()
+    }.getOrNull()
+
+    private fun shoot(name: String, tab: Tab, expect: String, prepare: (MainViewModel) -> Unit = {}, dialog: Boolean = false, action: () -> Unit = {}) {
         val vm = MainViewModel(app)
         prepare(vm)
         val flow = MutableStateFlow(tab)
@@ -128,7 +150,13 @@ class ScreensTest {
         val out = File("build/screens").apply { mkdirs() }
         val root = compose.activity.window.decorView.rootView
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        root.draw(Canvas(bitmap))
+        val canvas = Canvas(bitmap)
+        root.draw(canvas)
+        val top = if (dialog) topWindow()?.takeIf { it !== root } else null
+        if (top != null) {
+            canvas.drawColor(android.graphics.Color.argb(150, 0, 0, 0))
+            canvas.save(); canvas.translate((root.width - top.width) / 2f, (root.height - top.height) / 2f); top.draw(canvas); canvas.restore()
+        }
         File(out, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
@@ -136,7 +164,7 @@ class ScreensTest {
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNews() = shoot("phone-2-news", Tab.NEWS, "Нови работни места")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAsk() = shoot("phone-3-ask", Tab.ASK, "докладът за заетостта")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategies() = shoot("phone-4-strategies", Tab.STRATEGIES, "Следиш")
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettings() = shoot("phone-5-settings", Tab.SETTINGS, "Tiingo")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettings() = shoot("phone-5-settings", Tab.SETTINGS, "Цени и графики")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalDetail() = shoot("phone-6-signal-detail", Tab.SIGNALS, "Примерни цели") {
         scrollTo("h-active")
         compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
@@ -145,8 +173,11 @@ class ScreensTest {
         compose.waitForIdle()
         compose.onAllNodesWithText("Примерни цели", substring = true)[0].performScrollTo()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsRisk() = shoot("phone-7-settings-risk", Tab.SETTINGS, "Изтегли и инсталирай") {
-        compose.onAllNodesWithText("Изтегли и инсталирай", substring = true)[0].performScrollTo()
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsUpdates() = shoot("phone-7-settings-updates", Tab.SETTINGS, "Изтегли и инсталирай") {
+        page("Обновления")
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsRisk() = shoot("phone-26-settings-risk", Tab.SETTINGS, "Пауза около важни новини") {
+        page("Риск и стил")
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNewsImpact() = shoot("phone-8-news-impact", Tab.NEWS, "Твой сигнал USD/JPY")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsWait() = shoot("phone-9-signal-news", Tab.SIGNALS, "Изчакай — след") { scrollTo("h-active") }
@@ -173,18 +204,40 @@ class ScreensTest {
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeHistory() = shoot("phone-16-trade-history", Tab.SIGNALS, "печеливши 1") { scrollTo("hist") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsAi() = shoot("phone-17-settings-ai", Tab.SETTINGS, "Ред на доставчиците") {
+        page("AI")
         compose.onAllNodesWithText("Дневен лимит извън Groq и Gemini")[0].performScrollTo()
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsResults() = shoot("phone-18-settings-results", Tab.SETTINGS, "Официални статистики") {
-        compose.onAllNodesWithText("Официални статистики")[0].performScrollTo()
+        page("Резултати от новините")
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsFeeds() = shoot("phone-19-settings-feeds", Tab.SETTINGS, "Статистика Канада") {
+        page("Заглавия")
         compose.onAllNodesWithText("Статистика Канада", substring = true)[0].performScrollTo()
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsKeys() = shoot("phone-20-settings-keys", Tab.SETTINGS, "Claude (Anthropic)") {
+        page("Ключове")
         compose.onAllNodesWithText("Още AI", substring = true)[0].performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Claude (Anthropic)")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsPrices() = shoot("phone-21-settings-prices", Tab.SETTINGS, "Polygon / Massive") {
+        page("Цени и графики")
+        compose.onAllNodesWithText("Последните цени са от", substring = true)[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsCalendar() = shoot("phone-22-settings-calendar", Tab.SETTINGS, "Централни банки (вградени дати)") {
+        page("Календар")
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneHelpDialog() = shoot("phone-23-help-calendar", Tab.SETTINGS, "С КОЕ СЕ ПРЕПОРЪЧВА И ЗАЩО", dialog = true) {
+        page("Календар")
+        compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Описание: Календар — източници"))[0].performScrollTo().performClick()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneHelpOanda() = shoot("phone-24-help-oanda", Tab.SETTINGS, "Manage API Access", dialog = true) {
+        page("Цени и графики")
+        compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Описание: OANDA (демо сметка)"))[0].performScrollTo().performClick()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCalendarNextWeek() = shoot("phone-25-calendar-next-week", Tab.NEWS, "Източник: Централни банки") {
+        compose.onAllNodesWithText("Седмица")[0].performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("▶")[0].performClick()
     }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletCalendarWeek() = shoot("tablet-4-calendar-week", Tab.NEWS, "Тази седмица") {
         compose.onAllNodesWithText("Седмица")[0].performClick()

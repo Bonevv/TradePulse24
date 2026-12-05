@@ -17,6 +17,10 @@ object DataKeys {
     const val FMP = "fmp"
     const val FINNHUB = "finnhub"
     const val ALPHA_VANTAGE = "alphavantage"
+    const val TRADING_ECONOMICS = "tradingeconomics"
+    /** Цени: OANDA (демо сметка — безплатно) и Polygon / Massive (платено). */
+    const val OANDA = "oanda"
+    const val POLYGON = "polygon"
 }
 
 /** Помощни функции за търпеливо четене на JSON от различни услуги: ключовете се сравняват без значение от главни и малки букви. */
@@ -227,7 +231,7 @@ object Results {
 
 /** Бутонът „Провери“ за ключовете за данни: една истинска кратка заявка до услугата. */
 object DataCheck {
-    fun check(http: Http, name: String, key: String, now: Long): String {
+    fun check(http: Http, name: String, key: String, now: Long, oandaLive: Boolean = false): String {
         if (key.isBlank()) return "Няма запазен ключ."
         return runCatching {
             when (name) {
@@ -237,19 +241,35 @@ object DataCheck {
                 }
                 DataKeys.FMP -> http.get(Results.fmpUrl(key, now), emptyMap(), 20_000).let { r ->
                     if (r.code != 200) "FMP отказа (${r.code}): ${shortDetail(r.body, 120)}"
-                    else "FMP приема ключа. Резултати от вчера и днес: ${Results.fmp(r.body).size}."
+                    else "FMP приема ключа. Резултати от вчера и днес: ${Results.fmp(r.body).size}. " + calendarCheck(http, CalendarSources.FMP, key, now)
                 }
                 DataKeys.FINNHUB -> http.get(NewsApi.FINNHUB_URL, NewsApi.finnhubHeaders(key), 20_000).let { r ->
                     if (r.code != 200) "Finnhub отказа (${r.code}): ${shortDetail(r.body, 120)}"
-                    else "Finnhub приема ключа. Заглавия: ${NewsApi.finnhub(r.body, Feeds.DEFAULT.first { it.id == Feeds.FINNHUB }, now).size}."
+                    else "Finnhub приема ключа. Заглавия: ${NewsApi.finnhub(r.body, Feeds.DEFAULT.first { it.id == Feeds.FINNHUB }, now).size}. " + calendarCheck(http, CalendarSources.FINNHUB, key, now)
                 }
                 DataKeys.ALPHA_VANTAGE -> http.get(NewsApi.alphaUrl(key, now), emptyMap(), 20_000).let { r ->
                     if (r.code != 200) "Alpha Vantage отказа (${r.code}): ${shortDetail(r.body, 120)}"
                     else "Alpha Vantage приема ключа. Заглавия: ${NewsApi.alphaVantage(r.body, Feeds.DEFAULT.first { it.id == Feeds.ALPHA_VANTAGE }, now).size}. " +
                         "(Безплатният ключ дава около 25 заявки на ден — приложението пита най-много веднъж на 2 часа.)"
                 }
+                DataKeys.TRADING_ECONOMICS -> "Trading Economics: " + calendarCheck(http, CalendarSources.TE, key, now)
+                DataKeys.OANDA -> {
+                    val f = Oanda(http, key, oandaLive).m15(Instruments.ALL.first(), null, now)
+                    "OANDA (${if (oandaLive) "истинска сметка" else "демо сметка"}) приема токена. EUR/USD: ${f.bars.size} свещи, последна цена ${f.price ?: "—"}."
+                }
+                DataKeys.POLYGON -> {
+                    val f = Polygon(http, key).m15(Instruments.ALL.first(), now - 3 * 86400, now)
+                    "Polygon приема ключа. EUR/USD: ${f.bars.size} свещи за 3 дни, последна цена ${f.price ?: "—"}."
+                }
                 else -> "Непознат ключ."
             }
         }.getOrElse { it.message ?: it.javaClass.simpleName }
     }
+
+    /** Календарът на услугата: колко събития дава за следващите 3 седмици. */
+    private fun calendarCheck(http: Http, id: String, key: String, now: Long): String = runCatching {
+        val list = CalendarSources.fetch(http, id, Keys(extra = mapOf(CalendarSources.KEY[id]!! to key)), now)
+        val later = list.count { it.time > now + 7 * 86400 }
+        "Календар: ${list.size} събития за 3 седмици (след 7 дни: $later)."
+    }.getOrElse { "Календар: не е достъпен — ${it.message ?: it.javaClass.simpleName}" }
 }

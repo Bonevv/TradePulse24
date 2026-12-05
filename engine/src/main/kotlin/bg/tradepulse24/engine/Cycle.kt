@@ -110,10 +110,14 @@ class Cycle(
         }
 
         // 1. Цени
-        val prices = if (keys.hasPrices && pairs.isNotEmpty()) runCatching {
-            PriceUpdater(files.store, http, keys.tiingo, keys.twelve, sleep).update(now, force, pairs)
+        val priceSources = settings.prices(keys)
+        val prices = if (priceSources.isNotEmpty() && pairs.isNotEmpty()) runCatching {
+            PriceUpdater(files.store, http, priceSources.associateWithTo(LinkedHashMap()) { keys.get(it) }, sleep, settings.oandaLive).update(now, force, pairs)
         }.onFailure { errors.add("Цени: " + (it.message ?: it.javaClass.simpleName)) }.getOrNull()
-        else { if (!keys.hasPrices) errors.add("Няма ключ за цени (Tiingo или Twelve Data) — сигналите се смятат по старите данни."); null }
+        else {
+            if (priceSources.isEmpty()) errors.add(if (keys.hasPrices) "Всички източници на цени с ключ са изключени (Настройки → Цени и графики)." else "Няма ключ за цени (Tiingo, Twelve Data или OANDA) — сигналите се смятат по старите данни.")
+            null
+        }
         prices?.errors?.let { errors.addAll(it) }
 
         // 2. Сигнали
@@ -152,27 +156,31 @@ class Cycle(
             alerts.forEach { announce(it) }
         }
 
-        // 3. Календар (ForexFactory, веднъж на час). Безплатният календар няма резултати — те идват от заглавията (стъпка 5).
+        // 3. Календар: ForexFactory (на час; само текущата седмица) + избраните източници за следващите седмици (на 6 часа).
+        // Безплатният календар няма резултати — те идват от заглавията (стъпка 5).
         var calendar = files.calendar()
-        val calendarDue = now - calendar.attempt >= 3600 || (force && now - calendar.attempt >= 300)
-        if (calendarDue) {
-            calendar = try {
-                val response = http.get(Calendar.URL, emptyMap(), 20_000)
-                if (response.code != 200) throw IllegalStateException("календарът отговори с ${response.code}")
-                var fresh = Calendar.parse(response.body, now)
-                // Следващата седмица — на 6 часа; ако я няма (404), се пази изтеглената по-рано.
-                var nextAt = calendar.nextAt
-                if (now - calendar.nextAt >= 6 * 3600) {
-                    runCatching { http.get(Calendar.NEXT_URL, emptyMap(), 20_000) }.getOrNull()?.takeIf { it.code == 200 }?.let { r ->
-                        runCatching { Calendar.parse(r.body, now) }.getOrNull()?.let { next -> fresh = (fresh + next).distinctBy { it.id }.sortedBy { it.time } }
-                    }
-                    nextAt = now
+        val calendarOn = settings.calendars(keys)
+        val calendarDue = CalendarSources.due(calendar, calendarOn, now, force)
+        // Изключен източник с бъдещи събития — махат се, без да се чака проверка.
+        val stale = calendar.events.any { it.time > now && (it.src ?: CalendarSources.FF) !in calendarOn }
+        if (calendarDue.isNotEmpty() || stale) {
+            val batches = LinkedHashMap<String, List<CalendarEvent>>()
+            val status = calendar.sources.toMutableMap()
+            for (id in calendarDue) {
+                try {
+                    val list = CalendarSources.fetch(http, id, keys, now)
+                    batches[id] = list
+                    status[id] = SourceStatus(now, now, list.size, null)
+                } catch (e: Throwable) {
+                    val message = e.message ?: e.javaClass.simpleName
+                    status[id] = (status[id] ?: SourceStatus()).copy(at = now, error = message)
+                    errors.add("Календар (${CalendarSources.name(id)}): $message")
                 }
-                Calendar.merge(calendar, fresh, now) { titles -> kotlinx.coroutines.runBlocking { engine.use { it.translate(titles) } } }.copy(nextAt = nextAt)
-            } catch (e: Throwable) {
-                errors.add("Календар: " + (e.message ?: e.javaClass.simpleName))
-                calendar.copy(attempt = now, error = e.message)
             }
+            calendar = if (batches.isNotEmpty() || stale)
+                Calendar.mergeSources(calendar, batches, now, calendarOn.toSet()) { titles -> kotlinx.coroutines.runBlocking { engine.use { it.translate(titles) } } }
+            else calendar
+            calendar = calendar.copy(attempt = now, sources = status, error = status[CalendarSources.FF]?.error?.takeIf { CalendarSources.FF in calendarDue })
             Calendar.save(files.calendar, calendar)
         }
         val firstCalendar = calendar.updated == now && state.lastRun == 0L
@@ -249,7 +257,7 @@ class Cycle(
         for (e in calendar.events) {
             if (e.currency !in Instruments.CURRENCIES || !settings.impactOk(e.impact)) continue
             val ahead = e.time - now
-            if (settings.notifyEvents && settings.eventMinutes > 0 && ahead > 0 && ahead <= settings.eventMinutes * 60 + 450) {
+            if (settings.notifyEvents && settings.eventMinutes > 0 && !e.tentative && ahead > 0 && ahead <= settings.eventMinutes * 60 + 450) {
                 val t = Speech.reminder(e, now, signalsNow)
                 announce(Announcement("remind:${e.id}", "event", now, t.title, t.body, t.speech, settings.voiceOn && settings.speakEvents, true))
             }

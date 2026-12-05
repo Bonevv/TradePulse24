@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import bg.tradepulse24.engine.AiClient
 import bg.tradepulse24.engine.Calendar
 import bg.tradepulse24.engine.CalendarNav
+import bg.tradepulse24.engine.CalendarSources
 import bg.tradepulse24.engine.Results
 import bg.tradepulse24.engine.CalendarEvent
 import bg.tradepulse24.engine.Headline
@@ -80,6 +81,12 @@ fun NewsScreen(state: UiState, vm: MainViewModel, initialTab: Int = 0) {
 /** Има ли ключ за какъвто и да е AI (за „Обясни с AI“) и за безплатния (за заглавията). */
 fun UiState.hasAi(): Boolean = AiClient.ALL.any { keys[it] == true }
 fun UiState.hasFreeAi(): Boolean = AiClient.FREE.any { keys[it] == true }
+/** Кои ключове са запазени — без стойностите (за проверки като „има ли ключ за FMP“). */
+fun UiState.keyset(): bg.tradepulse24.engine.Keys {
+    val saved = keys.filterValues { it }.keys
+    fun v(n: String) = if (n in saved) "1" else ""
+    return bg.tradepulse24.engine.Keys(v("tiingo"), v("twelve"), v("groq"), v("gemini"), saved.associateWith { "1" })
+}
 
 /**
  * Календарът като в обичайните икономически календари: „Следващи“, „Ден“ и „Седмица“ с ◀ ▶ и „Днес“,
@@ -125,11 +132,13 @@ private fun CalendarTab(state: UiState, vm: MainViewModel) {
                     }
                 }
                 val updated = state.calendar.updated
-                Hint(if (updated > 0) "Календар ForexFactory · обновен ${MarketTime.label(updated, state.now)} · часовете са по София" else "Календарът още не е изтеглен. Натисни „Обнови“.")
+                val srcs = state.settings.calendars(state.keyset()).joinToString(" + ") { CalendarSources.NAMES[it]?.substringBefore(" (") ?: it }
+                Hint(if (updated > 0) "Календар: $srcs · обновен ${MarketTime.label(updated, state.now)} · часовете са по София" else "Календарът още не е изтеглен. Натисни „Обнови“.")
                 state.calendar.error?.let { Hint("⚠ $it", Warn) }
                 if (mode != CalendarNav.Mode.NEXT) CalendarNav.coverage(state.calendar.events)?.let { (first, last) ->
                     when {
-                        range.first > last -> Hint("Календарът стига до ${CalendarNav.shortDay(last)}. ForexFactory дава безплатно само тази и следващата седмица.", Warn)
+                        range.first > last -> Hint("Календарът стига до ${CalendarNav.shortDay(last)}. ForexFactory дава безплатно само текущата седмица (неделя – събота) — новата се появява в неделя. " +
+                            "За следващите седмици: Настройки → Календар (централни банки, ONS и платени).", Warn)
                         range.last < first -> Hint("Пазят се събитията от последните ${Calendar.KEEP_DAYS} дни — по-назад няма.", Warn)
                     }
                 }
@@ -207,7 +216,7 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
     val soon = e.time > state.now && e.time - state.now < 3600
     Panel(Modifier.animateContentSize().clickable { open = !open }, border = if (soon) impactColor(e.impact) else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(MarketTime.sofia(e.time).let { "%02d:%02d".format(it.hour, it.minute) }, fontWeight = FontWeight.Bold, modifier = Modifier.width(52.dp),
+            Text(MarketTime.sofia(e.time).let { (if (e.tentative) "≈" else "") + "%02d:%02d".format(it.hour, it.minute) }, fontWeight = FontWeight.Bold, modifier = Modifier.width(if (e.tentative) 62.dp else 52.dp),
                 color = if (e.time <= state.now) Muted else MaterialTheme.colorScheme.onSurface)
             Pill(e.currency, MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(6.dp))
@@ -222,6 +231,7 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
         }
         Text(e.titleBg.ifEmpty { e.title }, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
         if (e.titleBg.isNotEmpty()) Hint(e.title)
+        if (e.src != null && e.src != CalendarSources.FF) Hint("Източник: " + CalendarSources.name(e.src!!) + (if (e.tentative) " · часът е приблизителен" else ""), Info)
         Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Stat("Прогноза", e.forecast.ifBlank { "—" })
             Stat("Предишна", e.previous.ifBlank { "—" })
@@ -232,7 +242,7 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
         if (e.actual != null) Results.label(e)?.let { Hint("Резултатът е от: $it", Muted) }
         if (e.actual == null && e.time <= state.now && state.now - e.time >= 45 * 60 && e.impact != "holiday")
             Hint("Безплатният календар не дава резултати. Търси се в: " + state.settings.results().joinToString { Results.NAMES[it].orEmpty().lowercase() } +
-                " — засега няма. Редът е в Настройки → Резултати от календара.", Muted)
+                " — засега няма. Редът е в Настройки → Резултати от новините.", Muted)
         surprise?.let { Hint(it.text + (it.z?.let { z -> " (z ${num(z, 1)})" } ?: ""), when (it.good) { true -> Buy; false -> Sell; null -> Muted }) }
         ImpactBlock(e, state, open)
         if (open) {

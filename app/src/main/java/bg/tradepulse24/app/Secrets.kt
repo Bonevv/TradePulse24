@@ -64,8 +64,10 @@ class Secrets(context: Context) {
         /** Платени AI доставчици и „Друг“ (съвместим с OpenAI адрес). */
         val PAID_AI = listOf(AiClient.OPENAI, AiClient.CLAUDE, AiClient.MISTRAL, AiClient.DEEPSEEK, AiClient.XAI, AiClient.OPENROUTER, AiClient.CUSTOM)
         /** Ключове за данни: резултати от календара и новини. */
-        val DATA = listOf(DataKeys.JBLANKED, DataKeys.FMP, DataKeys.FINNHUB, DataKeys.ALPHA_VANTAGE)
-        val EXTRA = PAID_AI + DATA
+        val DATA = listOf(DataKeys.JBLANKED, DataKeys.FMP, DataKeys.FINNHUB, DataKeys.ALPHA_VANTAGE, DataKeys.TRADING_ECONOMICS)
+        /** Още източници на цени освен Tiingo и Twelve Data. */
+        val PRICE_EXTRA = listOf(DataKeys.OANDA, DataKeys.POLYGON)
+        val EXTRA = PAID_AI + DATA + PRICE_EXTRA
         val ALL = listOf(TIINGO, TWELVE, GROQ, GEMINI) + EXTRA + GITHUB
     }
 }

@@ -8,7 +8,7 @@ import java.io.File
  * extra — платените AI доставчици (openai, anthropic…) и услугите за данни (jblanked, fmp, finnhub, alphavantage).
  */
 data class Keys(val tiingo: String = "", val twelve: String = "", val groq: String = "", val gemini: String = "", val extra: Map<String, String> = emptyMap()) {
-    val hasPrices: Boolean get() = tiingo.isNotBlank() || twelve.isNotBlank()
+    val hasPrices: Boolean get() = PriceSources.ALL.any { has(it) }
 
     fun get(name: String): String = when (name) {
         "tiingo" -> tiingo; "twelve" -> twelve; AiClient.GROQ -> groq; AiClient.GEMINI -> gemini
@@ -76,6 +76,13 @@ data class Settings(
     /** Редът на източниците на резултати в календара и изключените. */
     val resultOrder: List<String> = Results.DEFAULT_ORDER,
     val resultOff: Set<String> = emptySet(),
+    /** Източниците на календара (CalendarSources). Платените се ползват само ако има ключ. */
+    val calendarOn: Set<String> = CalendarSources.DEFAULT_ON,
+    /** Редът на източниците на цени и изключените. Първият с ключ е основен, следващите — резерв. */
+    val priceOrder: List<String> = PriceSources.DEFAULT_ORDER,
+    val priceOff: Set<String> = emptySet(),
+    /** OANDA: false = демо сметка (api-fxpractice), true = истинска сметка (api-fxtrade). */
+    val oandaLive: Boolean = false,
     /** Управление на риска: сметка, валута на сметката и риск на сделка в %. 0 = не е въведена. */
     val balance: Double = 0.0,
     val accountCurrency: String = "USD",
@@ -110,12 +117,18 @@ data class Settings(
     /** Включените източници на резултати, по реда им. */
     fun results(): List<String> = Results.normalize(resultOrder).filter { it !in resultOff }
 
+    /** Включените източници на календара, за които има нужния ключ. */
+    fun calendars(keys: Keys): List<String> = CalendarSources.ALL.filter { it in calendarOn && (CalendarSources.KEY[it]?.let { k -> keys.has(k) } ?: true) }
+
+    /** Източниците на цени по реда им: включени и с ключ. */
+    fun prices(keys: Keys): List<String> = PriceSources.normalize(priceOrder).filter { it !in priceOff && keys.has(it) }
+
     /** Вида на всеки източник на заглавия (за реда на резултатите). */
     fun feedKinds(): Map<String, String> = feeds.associate { it.id to it.kind }
 
     companion object {
         fun load(file: File): Settings = runCatching { JSON.decodeFromString(serializer(), file.readText()) }.getOrDefault(Settings())
-            .let { s -> s.copy(feeds = Feeds.merge(s.feeds), aiOrder = AiClient.normalize(s.aiOrder), resultOrder = Results.normalize(s.resultOrder)) }
+            .let { s -> s.copy(feeds = Feeds.merge(s.feeds), aiOrder = AiClient.normalize(s.aiOrder), resultOrder = Results.normalize(s.resultOrder), priceOrder = PriceSources.normalize(s.priceOrder)) }
         fun save(file: File, settings: Settings) = writeAtomic(file, JSON.encodeToString(serializer(), settings))
     }
 }

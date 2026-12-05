@@ -30,6 +30,10 @@ data class CalendarEvent(
     val aiAfter: String? = null,
     /** Вид на източника на резултата: calendar, official, api, headlines, ai (виж Results). */
     val via: String? = null,
+    /** От кой календар е събитието (CalendarSources); null = ForexFactory. */
+    val src: String? = null,
+    /** Часът е приблизителен (напр. Японската централна банка няма точен час). */
+    val tentative: Boolean = false,
 ) {
     val high: Boolean get() = impact == "high"
     val released: Boolean get() = !actual.isNullOrBlank()
@@ -47,16 +51,16 @@ data class CalendarState(
     val error: String? = null,
     /** История на изненадите по "валута|заглавие" за z-оценката. Пази се постоянно. */
     val history: Map<String, List<Double>> = emptyMap(),
-    /** Кога е изтеглена следващата седмица и кога са питани услугите за резултати. */
-    val nextAt: Long = 0,
+    /** Кога са питани услугите за резултати. */
     val resultsAt: Long = 0,
     val resultsError: String? = null,
+    /** Последната проверка на всеки източник на календара. */
+    val sources: Map<String, SourceStatus> = emptyMap(),
 )
 
 object Calendar {
+    /** ForexFactory (faireconomy) дава безплатно само текущата седмица, неделя – събота. Файл за следващата седмица няма (404). */
     const val URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-    /** Следващата седмица — понякога липсва (404); тогава се пази последно изтеглената. */
-    const val NEXT_URL = "https://nfs.faireconomy.media/ff_calendar_nextweek.json"
     const val KEEP_DAYS = 60L
     private val IMPACT = mapOf("High" to "high", "Medium" to "medium", "Low" to "low", "Holiday" to "holiday")
 
@@ -80,14 +84,19 @@ object Calendar {
         }.sortedBy { it.time }
     }
 
+    /** Само ForexFactory — за съвместимост и тестове. */
+    fun merge(state: CalendarState, fresh: List<CalendarEvent>, now: Long, translate: (List<String>) -> List<Pair<String, String>>): CalendarState =
+        mergeSources(state, mapOf(CalendarSources.FF to fresh), now, null, translate)
+
     /**
-     * Новото заменя старото. Събития преди и след изтегления период се пазят (архив до 60 дни назад и изтеглената по-рано следваща седмица);
-     * в изтегления период — само това, което е в календара (отменените изчезват). Историята на изненадите расте постоянно.
+     * Новото заменя старото, поотделно за всеки изтеглен източник: в периода, който източникът е дал, остава само това, което е в него
+     * (отменените изчезват); преди и след него старото се пази (архив до 60 дни назад). Неизтеглените източници остават, както са.
+     * Бъдещите събития на изключен източник изчезват. Накрая се махат повторенията (CalendarSources.dedupe). Историята на изненадите расте постоянно.
      */
-    fun merge(state: CalendarState, fresh: List<CalendarEvent>, now: Long, translate: (List<String>) -> List<Pair<String, String>>): CalendarState {
+    fun mergeSources(state: CalendarState, batches: Map<String, List<CalendarEvent>>, now: Long, enabled: Set<String>?, translate: (List<String>) -> List<Pair<String, String>>): CalendarState {
         val old = state.events.associateBy { it.id }
-        val firstNew = fresh.minOfOrNull { it.time } ?: now
-        val lastNew = fresh.maxOfOrNull { it.time } ?: now
+        val fresh = batches.values.flatten().distinctBy { it.id }
+        val ranges = batches.filterValues { it.isNotEmpty() }.mapValues { (_, list) -> list.minOf { it.time }..list.maxOf { it.time } }
         val out = LinkedHashMap<String, CalendarEvent>()
         val missing = fresh.filter { e -> old[e.id]?.titleBg.isNullOrEmpty() }.map { it.title }.distinct()
         val bg = if (missing.isEmpty()) emptyMap() else missing.zip(runCatching { translate(missing) }.getOrDefault(emptyList())).toMap()
@@ -107,8 +116,15 @@ object Calendar {
             }
             out[e.id] = merged
         }
-        for (e in state.events) if (!out.containsKey(e.id) && e.time >= now - KEEP_DAYS * 86400 && (e.time < firstNew || e.time > lastNew)) out[e.id] = e
-        return state.copy(events = out.values.sortedBy { it.time }, updated = now, attempt = now, error = null, history = history)
+        for (e in state.events) {
+            if (out.containsKey(e.id) || e.time < now - KEEP_DAYS * 86400) continue
+            val src = e.src ?: CalendarSources.FF
+            if (enabled != null && src !in enabled && e.time > now) continue
+            val range = ranges[src]
+            if (range != null && e.time in range) continue
+            out[e.id] = e
+        }
+        return state.copy(events = CalendarSources.dedupe(out.values.toList(), now), updated = now, attempt = now, error = null, history = history)
     }
 
     /** "215K" → 215000, "0.3%" → 0.3, "-1.2B" → -1.2e9, "<0.1%" → 0.1. */

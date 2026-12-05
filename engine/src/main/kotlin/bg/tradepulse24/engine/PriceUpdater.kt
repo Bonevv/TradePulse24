@@ -3,18 +3,22 @@ package bg.tradepulse24.engine
 data class UpdateReport(val due: Boolean, val ok: Int, val total: Int, val errors: List<String>, val source: String)
 
 /**
- * Обновява цените като cron.php в сайта: Tiingo е основен, Twelve Data — резервен.
+ * Обновява цените: първият източник по реда в Настройки е основен, следващите — резерв (Tiingo, Twelve Data, OANDA, Polygon).
  * 15-минутните свещи идват от източника, часовите се сглобяват от тях, дневните — от Twelve Data (на 3 часа)
  * или от часовите. Ключовете са само в телефона.
  */
 class PriceUpdater(
     private val store: PriceStore,
     private val http: Http,
-    private val tiingoKey: String,
-    private val twelveKey: String,
+    /** Ключ по източник, в реда на ползване. */
+    private val keys: Map<String, String>,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    private val oandaLive: Boolean = false,
 ) {
-    private val names = mapOf("tiingo" to "Tiingo", "twelve" to "Twelve Data")
+    constructor(store: PriceStore, http: Http, tiingoKey: String, twelveKey: String, sleep: (Long) -> Unit = { Thread.sleep(it) }) :
+        this(store, http, linkedMapOf("tiingo" to tiingoKey, "twelve" to twelveKey), sleep)
+
+    private val names = PriceSources.NAMES
 
     /** Делнично 07–23 ч. софийско време на 15 минути, иначе на час; при затворен пазар — веднъж след затварянето. */
     fun due(now: Long, last: Long): Boolean {
@@ -28,11 +32,11 @@ class PriceUpdater(
         val list = Instruments.ALL.filter { it.key in pairs }
         var state = store.state()
         if (!force && !due(now, state.attempt)) return UpdateReport(false, 0, 0, state.errors, state.source)
-        val keys = mapOf("tiingo" to tiingoKey.trim(), "twelve" to twelveKey.trim())
+        val keys = this.keys.mapValues { it.value.trim() }
         val blocked = state.blocked.filterValues { it.until > now }.toMutableMap()
-        val sources = listOf("tiingo", "twelve").filter { keys[it]!!.isNotEmpty() }
+        val sources = keys.filterValues { it.isNotEmpty() }.keys.filter { it in PriceSources.ALL }
         if (sources.isEmpty()) {
-            val errors = listOf("Липсва ключ за цени. Въведи Tiingo или Twelve Data ключ в Настройки.")
+            val errors = listOf("Липсва ключ за цени. Въведи ключ за Tiingo, Twelve Data или OANDA в Настройки.")
             store.saveState(state.copy(attempt = now, errors = errors))
             return UpdateReport(true, 0, list.size, errors, "")
         }
@@ -56,15 +60,18 @@ class PriceUpdater(
             for (source in sources) {
                 if (source in refused || (blocked[source]?.until ?: 0) > now) continue
                 try {
-                    val fetched = if (source == "tiingo") {
-                        Tiingo(http, keys[source]!!).m15(instrument, lastT ?: (now - 30 * 86400), null, now)
-                    } else {
-                        twelvePause()
-                        TwelveData(http, keys[source]!!).series(instrument, "15min", fetchSize(lastT, now, 900, 120), now)
+                    val fetched = when (source) {
+                        PriceSources.TIINGO -> Tiingo(http, keys[source]!!).m15(instrument, lastT ?: (now - 30 * 86400), null, now)
+                        PriceSources.TWELVE -> {
+                            twelvePause()
+                            TwelveData(http, keys[source]!!).series(instrument, "15min", fetchSize(lastT, now, 900, 120), now)
+                        }
+                        PriceSources.OANDA -> Oanda(http, keys[source]!!, oandaLive).m15(instrument, lastT, now)
+                        else -> Polygon(http, keys[source]!!).m15(instrument, lastT ?: (now - 30 * 86400), now)
                     }
                     store.save(pair, Bars.M15, Bars.merge(oldM15, fetched.bars, Bars.M15, instrument.digits))
                     store.save(pair, Bars.H1, Bars.merge(store.bars(pair, Bars.H1), Bars.hoursFromM15(fetched.bars, now), Bars.H1, instrument.digits))
-                    if (fetched.price != null && fetched.priceTime != null) quotes[pair] = Quote(fetched.price, fetched.priceTime, names[source]!!)
+                    if (fetched.price != null && fetched.priceTime != null) quotes[pair] = Quote(fetched.price, fetched.priceTime, names[source] ?: source)
                     used.add(source)
                     done = true
                     ok += 1
@@ -84,7 +91,7 @@ class PriceUpdater(
             }
             try {
                 val oldDays = store.bars(pair, Bars.D1)
-                if (keys["twelve"]!!.isNotEmpty() && "twelve" !in refused && (blocked["twelve"]?.until ?: 0) <= now) {
+                if (keys["twelve"].orEmpty().isNotEmpty() && "twelve" !in refused && (blocked["twelve"]?.until ?: 0) <= now) {
                     if (now - (d1[pair] ?: 0) >= 3 * 3600) {
                         twelvePause()
                         val days = TwelveData(http, keys["twelve"]!!).series(instrument, "1day", fetchSize(oldDays.lastOrNull()?.time, now, 86400, 15), now)
@@ -103,8 +110,8 @@ class PriceUpdater(
             }
         }
         val limited = blocked.filterValues { it.until > now }
-        if (limited.isNotEmpty()) errors.add("Временно ограничен: " + limited.entries.joinToString { names[it.key] + " до " + MarketTime.label(it.value.until, now) })
-        val source = used.joinToString(" + ") { names[it]!! }
+        if (limited.isNotEmpty()) errors.add("Временно ограничен: " + limited.entries.joinToString { (names[it.key] ?: it.key) + " до " + MarketTime.label(it.value.until, now) })
+        val source = used.joinToString(" + ") { names[it] ?: it }
         state = state.copy(quotes = quotes, blocked = limited, d1Updated = d1, attempt = now,
             updated = if (ok > 0) now else state.updated, source = if (ok > 0) source else state.source, errors = errors.distinct().take(6))
         store.saveState(state)

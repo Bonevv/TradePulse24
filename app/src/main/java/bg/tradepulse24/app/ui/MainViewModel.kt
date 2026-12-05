@@ -322,7 +322,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (it.code == 200) "Tiingo приема ключа." else "Tiingo отказа (${it.code}): ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" }
                         Secrets.TWELVE -> app.http.get("https://api.twelvedata.com/api_usage", mapOf("Authorization" to "apikey $key")).let {
                             if (it.code == 200 && !it.body.contains("\"error\"")) "Twelve Data приема ключа. ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" else "Twelve Data отказа: ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" }
-                        in Secrets.DATA -> DataCheck.check(app.http, name, key, nowSeconds())
+                        in Secrets.DATA, in Secrets.PRICE_EXTRA -> DataCheck.check(app.http, name, key, nowSeconds(), _state.value.settings.oandaLive)
                         else -> Assistant(app.files, app.http, app.secrets.keys()).check(name, nowSeconds())
                     }
                 }.getOrElse { it.message ?: it.javaClass.simpleName }

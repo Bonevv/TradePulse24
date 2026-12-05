@@ -57,112 +57,120 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
     val context = LocalContext.current
     val voiceStatus by vm.voice.status.collectAsState()
     fun set(change: (Settings) -> Settings) = vm.updateSettings(change)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+    var pageName by rememberSaveable { mutableStateOf<String?>(null) }
+    val page = pageName?.let { SettingsPage.valueOf(it) }
+    if (page != null) androidx.activity.compose.BackHandler { pageName = null }
+    val scroll = androidx.compose.runtime.key(pageName) { rememberScrollState() }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(12.dp)) {
         Column(Modifier.widthIn(max = 760.dp).align(Alignment.CenterHorizontally)) {
-            SectionTitle("Ключове (пазят се криптирани само в този телефон)")
-            KeysSection(state, vm)
-
-            SectionTitle("Глас")
-            Panel {
-                when (voiceStatus) {
-                    Voice.Status.NO_BULGARIAN -> {
-                        Hint("Няма изтеглен български глас. Отвори настройките за синтез на говор и изтегли „Български“ (Google Speech Services).", Warn)
-                        TextButton(onClick = { runCatching { context.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text("Настройки за глас →") }
+            if (page == null) {
+                SettingsHome(state) { pageName = it.name }
+                Spacer(Modifier.height(24.dp))
+                return@Column
+            }
+            PageHeader(page) { pageName = null }
+            when (page) {
+                SettingsPage.KEYS -> KeysSection(state, vm)
+                SettingsPage.PRICES -> {
+                    Panel { PriceSourcesSection(state, vm) }
+                    SectionTitle("Наличност на данните")
+                    Panel {
+                        for (i in Instruments.ALL) Line(i.name, state.coverage[i.key]?.let { MarketTime.label(it + 900, state.now) } ?: "—")
+                        Hint("Последна 15-минутна свещ. Вградената история стига до края на октомври 2026; новото се дърпа с твоя ключ.")
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Line("Версия", "${state.versionName} (${state.versionCode})")
+                        Line("Стратегии в каталога", "${vm.catalog.entries.size} · одобрени ${vm.catalog.approved.size}")
+                        Line("Каталог към", MarketTime.label(vm.catalog.dataEnd, state.now))
                     }
-                    Voice.Status.UNAVAILABLE -> Hint("Гласовият синтез не е наличен. Инсталирай „Speech Services by Google“ от Play Store.", Warn)
-                    else -> {}
                 }
-                Toggle("🔊 Глас включен", s.voiceOn) { v -> set { it.copy(voiceOn = v) }; if (!v) vm.stopSpeaking() }
-                Hint(if (s.voiceOn) "Докато говори, горе на екрана и в известието има бутон „Спри“." else "Гласът е изключен изцяло. Известията остават.", Muted)
-                Toggle("Чети сигналите", s.speakSignals) { v -> set { it.copy(speakSignals = v) } }
-                if (s.speakSignals) Column(Modifier.padding(start = 16.dp)) {
-                    Toggle("нов сигнал (чакаща поръчка)", s.speakNew) { v -> set { it.copy(speakNew = v) } }
-                    Toggle("вход — поръчката е изпълнена", s.speakFills) { v -> set { it.copy(speakFills = v) } }
-                    Toggle("изход и отменена поръчка", s.speakExits) { v -> set { it.copy(speakExits = v) } }
-                    Toggle("преместен стоп", s.speakStops) { v -> set { it.copy(speakStops = v) } }
+                SettingsPage.CALENDAR -> Panel { CalendarSourcesSection(state, vm) }
+                SettingsPage.RESULTS -> Panel { ResultsSection(state, vm) }
+                SettingsPage.FEEDS -> Panel { FeedsSection(state, vm) }
+                SettingsPage.AI -> {
+                    Panel {
+                        AiOrderSection(state, vm)
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Toggle("Кратки отговори (за глас)", s.shortAnswers) { v -> set { it.copy(shortAnswers = v) } }
+                        Toggle("Превеждай и оценявай заглавията с AI", s.headlineAi) { v -> set { it.copy(headlineAi = v) } }
+                        Toggle("Сутрешен обзор в делнични дни", s.briefAuto) { v -> set { it.copy(briefAuto = v) } }
+                        Toggle("AI обяснява важните новини сама", s.aiExplain) { v -> set { it.copy(aiExplain = v) } }
+                        Hint(if (s.aiExplain) "За всяка важна новина: едно обяснение до 3 ч. преди нея и едно след резултата (до 2 на проверка). Другите — с бутона „Обясни с AI“ в Календар."
+                            else "Изключено: влиянието се показва по правила. Обяснение от AI — само с бутона „Обясни с AI“ при новината.", Muted)
+                        Row(verticalAlignment = Alignment.CenterVertically) { Hint("Час на обзора: "); Stepper(s.briefHour, 5..12) { v -> set { it.copy(briefHour = v) } } }
+                    }
                 }
-                Toggle("Напомняй на глас преди важни новини", s.speakEvents) { v -> set { it.copy(speakEvents = v) } }
-                Toggle("Чети резултата от важните новини", s.speakResults) { v -> set { it.copy(speakResults = v) } }
-                Toggle("Чети важните заглавия (оценени от AI)", s.speakHeadlines) { v -> set { it.copy(speakHeadlines = v) } }
-                Toggle("Чети сутрешния обзор автоматично", s.briefSpeak) { v -> set { it.copy(briefSpeak = v) } }
-                Toggle("Чети отговорите на Пулс", s.speakAnswers) { v -> set { it.copy(speakAnswers = v) } }
-                var rate by rememberSaveable(s.speechRate) { mutableFloatStateOf(s.speechRate) }
-                Text("Скорост на говора: ${num(rate.toDouble(), 1)}", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
-                Slider(rate, { rate = it }, valueRange = 0.6f..1.6f, steps = 9, onValueChangeFinished = { set { it.copy(speechRate = rate) } })
-                Text("Тихи часове (без глас, само известия): ${s.quietFrom}:00 – ${s.quietTo}:00", fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Hint("от"); Stepper(s.quietFrom, 0..23) { v -> set { it.copy(quietFrom = v) } }
-                    Hint("до"); Stepper(s.quietTo, 0..23) { v -> set { it.copy(quietTo = v) } }
+                SettingsPage.VOICE -> {
+                    Panel {
+                        when (voiceStatus) {
+                            Voice.Status.NO_BULGARIAN -> {
+                                Hint("Няма изтеглен български глас. Отвори настройките за синтез на говор и изтегли „Български“ (Google Speech Services).", Warn)
+                                TextButton(onClick = { runCatching { context.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text("Настройки за глас →") }
+                            }
+                            Voice.Status.UNAVAILABLE -> Hint("Гласовият синтез не е наличен. Инсталирай „Speech Services by Google“ от Play Store.", Warn)
+                            else -> {}
+                        }
+                        Toggle("🔊 Глас включен", s.voiceOn) { v -> set { it.copy(voiceOn = v) }; if (!v) vm.stopSpeaking() }
+                        Hint(if (s.voiceOn) "Докато говори, горе на екрана и в известието има бутон „Спри“." else "Гласът е изключен изцяло. Известията остават.", Muted)
+                        Toggle("Чети сигналите", s.speakSignals) { v -> set { it.copy(speakSignals = v) } }
+                        if (s.speakSignals) Column(Modifier.padding(start = 16.dp)) {
+                            Toggle("нов сигнал (чакаща поръчка)", s.speakNew) { v -> set { it.copy(speakNew = v) } }
+                            Toggle("вход — поръчката е изпълнена", s.speakFills) { v -> set { it.copy(speakFills = v) } }
+                            Toggle("изход и отменена поръчка", s.speakExits) { v -> set { it.copy(speakExits = v) } }
+                            Toggle("преместен стоп", s.speakStops) { v -> set { it.copy(speakStops = v) } }
+                        }
+                        Toggle("Напомняй на глас преди важни новини", s.speakEvents) { v -> set { it.copy(speakEvents = v) } }
+                        Toggle("Чети резултата от важните новини", s.speakResults) { v -> set { it.copy(speakResults = v) } }
+                        Toggle("Чети важните заглавия (оценени от AI)", s.speakHeadlines) { v -> set { it.copy(speakHeadlines = v) } }
+                        Toggle("Чети сутрешния обзор автоматично", s.briefSpeak) { v -> set { it.copy(briefSpeak = v) } }
+                        Toggle("Чети отговорите на Пулс", s.speakAnswers) { v -> set { it.copy(speakAnswers = v) } }
+                        var rate by rememberSaveable(s.speechRate) { mutableFloatStateOf(s.speechRate) }
+                        Text("Скорост на говора: ${num(rate.toDouble(), 1)}", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                        Slider(rate, { rate = it }, valueRange = 0.6f..1.6f, steps = 9, onValueChangeFinished = { set { it.copy(speechRate = rate) } })
+                        Text("Тихи часове (без глас, само известия): ${s.quietFrom}:00 – ${s.quietTo}:00", fontSize = 14.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Hint("от"); Stepper(s.quietFrom, 0..23) { v -> set { it.copy(quietFrom = v) } }
+                            Hint("до"); Stepper(s.quietTo, 0..23) { v -> set { it.copy(quietTo = v) } }
+                        }
+                        OutlinedButton(onClick = { vm.speak("Здравей! Това е TradePulse24. Нов сигнал за злато: покупка над 2650,5, стоп 2640, първа цел 2671.") }) { Text("🔊 Пробвай гласа") }
+                    }
                 }
-                OutlinedButton(onClick = { vm.speak("Здравей! Това е TradePulse24. Нов сигнал за злато: покупка над 2650,5, стоп 2640, първа цел 2671.") }) { Text("🔊 Пробвай гласа") }
-            }
-
-            SectionTitle("Риск и стил")
-            Panel {
-                StylePicker(s.tradeStyle) { vm.setStyle(it) }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Сметка и риск на сделка", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                if (s.balance > 0) Line("Сметка", "${money(s.balance)} ${s.accountCurrency}")
-                BalanceEditor(s.balance, s.accountCurrency) { balance, cur -> set { it.copy(balance = balance, accountCurrency = cur) } }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                    Text("Риск:", color = Muted, fontSize = 13.sp)
-                    for (p in listOf(0.25, 0.5, 1.0, 2.0)) FilterChip(kotlin.math.abs(s.riskPct - p) < 1e-9, { set { it.copy(riskPct = p) } }, label = { Text(bg.tradepulse24.engine.Speech.r(p) + "%") })
+                SettingsPage.ALERTS -> {
+                    Panel {
+                        Toggle("Известия за сигнали", s.notifySignals) { v -> set { it.copy(notifySignals = v) } }
+                        Toggle("Известия за новини (напомняния и резултати)", s.notifyEvents) { v -> set { it.copy(notifyEvents = v) } }
+                        Text("Напомняне преди новина", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (m in listOf(0, 5, 10, 15, 30)) FilterChip(s.eventMinutes == m, { set { it.copy(eventMinutes = m) } }, label = { Text(if (m == 0) "без" else "$m мин") })
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(s.eventImpact == "high", { set { it.copy(eventImpact = "high") } }, label = { Text("само важните") })
+                            FilterChip(s.eventImpact == "medium", { set { it.copy(eventImpact = "medium") } }, label = { Text("и средните") })
+                        }
+                        BatteryHint()
+                    }
                 }
-                Hint("При всеки сигнал приложението смята лота: сметка × риск ÷ (стоп в пипсове × стойност на пипса). Пример: 5000 USD, 1% = 50 USD, стоп 20 пипса на EUR/USD → 0,25 лота. Минималната стъпка е 0,01 лота; спредът не е включен.")
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Пауза около важни новини", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (m in listOf(0, 5, 15, 30)) FilterChip(s.newsGuardMinutes == m, { set { it.copy(newsGuardMinutes = m) } }, label = { Text(if (m == 0) "без" else "±$m мин") })
+                SettingsPage.RISK -> {
+                    Panel {
+                        StylePicker(s.tradeStyle) { vm.setStyle(it) }
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Text("Сметка и риск на сделка", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        if (s.balance > 0) Line("Сметка", "${money(s.balance)} ${s.accountCurrency}")
+                        BalanceEditor(s.balance, s.accountCurrency) { balance, cur -> set { it.copy(balance = balance, accountCurrency = cur) } }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                            Text("Риск:", color = Muted, fontSize = 13.sp)
+                            for (p in listOf(0.25, 0.5, 1.0, 2.0)) FilterChip(kotlin.math.abs(s.riskPct - p) < 1e-9, { set { it.copy(riskPct = p) } }, label = { Text(bg.tradepulse24.engine.Speech.r(p) + "%") })
+                        }
+                        Hint("При всеки сигнал приложението смята лота: сметка × риск ÷ (стоп в пипсове × стойност на пипса). Пример: 5000 USD, 1% = 50 USD, стоп 20 пипса на EUR/USD → 0,25 лота. Минималната стъпка е 0,01 лота; спредът не е включен.")
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Text("Пауза около важни новини", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (m in listOf(0, 5, 15, 30)) FilterChip(s.newsGuardMinutes == m, { set { it.copy(newsGuardMinutes = m) } }, label = { Text(if (m == 0) "без" else "±$m мин") })
+                        }
+                        Hint(if (s.newsGuardMinutes > 0) "До ${s.newsGuardMinutes} мин преди и след важна (червена) новина за валутите на инструмента съветът „Може — влез“ става „Изчакай“: около новините цената скача и стоповете се удрят случайно."
+                            else "Съветът за вход не гледа новините.")
+                    }
                 }
-                Hint(if (s.newsGuardMinutes > 0) "До ${s.newsGuardMinutes} мин преди и след важна (червена) новина за валутите на инструмента съветът „Може — влез“ става „Изчакай“: около новините цената скача и стоповете се удрят случайно."
-                    else "Съветът за вход не гледа новините.")
-            }
-
-            SectionTitle("Обновления")
-            UpdatesPanel(state, vm)
-
-            SectionTitle("Известия")
-            Panel {
-                Toggle("Известия за сигнали", s.notifySignals) { v -> set { it.copy(notifySignals = v) } }
-                Toggle("Известия за новини (напомняния и резултати)", s.notifyEvents) { v -> set { it.copy(notifyEvents = v) } }
-                Text("Напомняне преди новина", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (m in listOf(0, 5, 10, 15, 30)) FilterChip(s.eventMinutes == m, { set { it.copy(eventMinutes = m) } }, label = { Text(if (m == 0) "без" else "$m мин") })
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(s.eventImpact == "high", { set { it.copy(eventImpact = "high") } }, label = { Text("само важните") })
-                    FilterChip(s.eventImpact == "medium", { set { it.copy(eventImpact = "medium") } }, label = { Text("и средните") })
-                }
-                BatteryHint()
-            }
-
-            SectionTitle("AI")
-            Panel {
-                AiOrderSection(state, vm)
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Toggle("Кратки отговори (за глас)", s.shortAnswers) { v -> set { it.copy(shortAnswers = v) } }
-                Toggle("Превеждай и оценявай заглавията с AI", s.headlineAi) { v -> set { it.copy(headlineAi = v) } }
-                Toggle("Сутрешен обзор в делнични дни", s.briefAuto) { v -> set { it.copy(briefAuto = v) } }
-                Toggle("AI обяснява важните новини сама", s.aiExplain) { v -> set { it.copy(aiExplain = v) } }
-                Hint(if (s.aiExplain) "За всяка важна новина: едно обяснение до 3 ч. преди нея и едно след резултата (до 2 на проверка). Другите — с бутона „Обясни с AI“ в Календар."
-                    else "Изключено: влиянието се показва по правила. Обяснение от AI — само с бутона „Обясни с AI“ при новината.", Muted)
-                Row(verticalAlignment = Alignment.CenterVertically) { Hint("Час на обзора: "); Stepper(s.briefHour, 5..12) { v -> set { it.copy(briefHour = v) } } }
-            }
-
-            SectionTitle("Резултати от календара — откъде и в какъв ред")
-            Panel { ResultsSection(state, vm) }
-
-            SectionTitle("Източници на заглавия")
-            Panel { FeedsSection(state, vm) }
-
-            SectionTitle("Данни")
-            Panel {
-                for (i in Instruments.ALL) Line(i.name, state.coverage[i.key]?.let { MarketTime.label(it + 900, state.now) } ?: "—")
-                Hint("Последна 15-минутна свещ. Вградената история стига до края на октомври 2026; новото се дърпа с твоя ключ.")
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Line("Версия", "${state.versionName} (${state.versionCode})")
-                Line("Стратегии в каталога", "${vm.catalog.entries.size} · одобрени ${vm.catalog.approved.size}")
-                Line("Каталог към", MarketTime.label(vm.catalog.dataEnd, state.now))
+                SettingsPage.UPDATES -> UpdatesPanel(state, vm)
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -176,6 +184,7 @@ internal fun KeyField(k: KeyInfo, saved: Boolean, checking: Boolean, vm: MainVie
     Panel(Modifier.padding(bottom = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(k.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            HelpIcon(Guides.forKey(k.name))
             Pill(if (saved) "запазен" else "липсва", if (saved) Buy else Muted)
         }
         Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) { Pill(k.cost.label, k.cost.color) }

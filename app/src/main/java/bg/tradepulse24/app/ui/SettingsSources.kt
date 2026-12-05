@@ -34,12 +34,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import bg.tradepulse24.app.Secrets
 import bg.tradepulse24.engine.AiClient
+import bg.tradepulse24.engine.CalendarSources
 import bg.tradepulse24.engine.Claude
 import bg.tradepulse24.engine.DataKeys
 import bg.tradepulse24.engine.Feed
 import bg.tradepulse24.engine.Feeds
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
+import bg.tradepulse24.engine.PriceSources
 import bg.tradepulse24.engine.Results
 import bg.tradepulse24.engine.Settings
 
@@ -57,11 +59,15 @@ internal data class KeyInfo(val name: String, val title: String, val cost: Cost,
 private data class KeyGroup(val id: String, val title: String, val hint: String, val keys: List<KeyInfo>, val open: Boolean)
 
 private val KEY_GROUPS = listOf(
-    KeyGroup("prices", "Цени", "Нужен е поне един. И двата имат безплатен план.", listOf(
+    KeyGroup("prices", "Цени", "Нужен е поне един. Tiingo, Twelve Data и OANDA (демо) са безплатни. Редът е в Настройки → Цени и графики.", listOf(
         KeyInfo(Secrets.TIINGO, "Tiingo — цени (основен)", Cost.FREE, "Безплатен план: 50 заявки на час, 1000 на ден — стига за 8 инструмента на 15 минути.",
             "Основният източник на цени.", "https://www.tiingo.com/account/api/token", "tiingo.com → Account → API Token"),
         KeyInfo(Secrets.TWELVE, "Twelve Data — цени (резерв + дневни свещи)", Cost.FREE, "Безплатен план: 800 заявки на ден, 8 в минута.",
             "Резерв за цените и дневните свещи.", "https://twelvedata.com/account/api-keys", "twelvedata.com → API Keys"),
+        KeyInfo(DataKeys.OANDA, "OANDA — цени от брокер (демо сметка)", Cost.FREE, "Демо сметката е безплатна. Токен: Manage API Access → Generate.",
+            "Средната цена от брокера. Избери демо или истинска сметка в Настройки → Цени и графики.", "https://www.oanda.com/demo-account/tpa/personal_token", "oanda.com → Manage API Access"),
+        KeyInfo(DataKeys.POLYGON, "Polygon / Massive — цени", Cost.PAID, "Безплатният им план е само до вчера и 5 заявки в минута — за сигнали трябва платен план за валути.",
+            "Само ако вече плащаш. Форматът не е проверен с истински ключ — „Провери“ ще покаже.", "https://polygon.io/dashboard/api-keys", "polygon.io → API Keys"),
     ), true),
     KeyGroup("free-ai", "Безплатен AI", "За превода и оценката на заглавията (много заявки) — само тези два. И за въпросите, ако няма друг.", listOf(
         KeyInfo(Secrets.GROQ, "Groq", Cost.FREE, "Безплатно, с дневен лимит на заявките. Без карта.",
@@ -88,12 +94,14 @@ private val KEY_GROUPS = listOf(
     KeyGroup("data", "Данни (по желание)", "Резултати от календара и още новини. Всичко работи и без тях.", listOf(
         KeyInfo(DataKeys.JBLANKED, "JBlanked — резултати от календара", Cost.CHECK, "Не успях да проверя цената им — виж в сайта. „Провери“ показва дали ключът работи.",
             "Готови резултати за събитията на ForexFactory. Пита се само когато има излязла новина без резултат.", "https://www.jblanked.com/news/api/docs/calendar/", "jblanked.com → News API"),
-        KeyInfo(DataKeys.FMP, "FMP — икономически календар", Cost.CHECK, "Има безплатен план, но календарът може да е само в платения. „Провери“ ще покаже.",
-            "Резултати с точен час.", "https://site.financialmodelingprep.com/developer/docs", "financialmodelingprep.com → API key"),
-        KeyInfo(DataKeys.FINNHUB, "Finnhub — Forex новини", Cost.FREE, "Безплатен план: 60 заявки в минута.",
-            "Включи го и в Източници на заглавия.", "https://finnhub.io/dashboard", "finnhub.io → Dashboard"),
+        KeyInfo(DataKeys.FMP, "FMP — календар и резултати", Cost.CHECK, "Има безплатен план, но календарът може да е само в платения. „Провери“ ще покаже.",
+            "Резултати с точен час и (ако го включиш в Настройки → Календар) следващите 3 седмици.", "https://site.financialmodelingprep.com/developer/docs", "financialmodelingprep.com → API key"),
+        KeyInfo(DataKeys.FINNHUB, "Finnhub — новини (и календар)", Cost.PARTLY, "Новините — безплатен план, 60 заявки в минута. Икономическият календар — само в платения.",
+            "Включи го в Настройки → Заглавия; календара — в Настройки → Календар, ако плащаш.", "https://finnhub.io/dashboard", "finnhub.io → Dashboard"),
         KeyInfo(DataKeys.ALPHA_VANTAGE, "Alpha Vantage — новини с тон", Cost.FREE, "Безплатен план: 25 заявки на ден; приложението пита най-много на 2 часа.",
-            "Включи го и в Източници на заглавия.", "https://www.alphavantage.co/support/#api-key", "alphavantage.co → Get free API key"),
+            "Включи го и в Настройки → Заглавия.", "https://www.alphavantage.co/support/#api-key", "alphavantage.co → Get free API key"),
+        KeyInfo(DataKeys.TRADING_ECONOMICS, "Trading Economics — календар", Cost.PAID, "Само платен абонамент (гост достъпът е спрян).",
+            "Календар за следващите 3 седмици. Включи го в Настройки → Календар.", "https://tradingeconomics.com/api/", "tradingeconomics.com → API"),
     ), false),
 )
 
@@ -107,7 +115,7 @@ internal fun KeysSection(state: UiState, vm: MainViewModel) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (c in listOf(Cost.FREE, Cost.PARTLY, Cost.PAID, Cost.CHECK)) Pill(c.label, c.color)
     }
-    Hint("Цените са според сайтовете на услугите и може да се променят. „Провери“ до ключа прави истинска заявка.")
+    Hint("Цените са според сайтовете на услугите и може да се променят. „Провери“ до ключа прави истинска заявка. „?“ до всеки ред показва пълното описание.")
     for (g in KEY_GROUPS) {
         var open by rememberSaveable(g.id) { mutableStateOf(g.open || g.keys.any { state.keys[it.name] == true }) }
         val saved = g.keys.count { state.keys[it.name] == true }
@@ -140,27 +148,17 @@ private fun <T> List<T>.move(i: Int, by: Int): List<T> {
 internal fun AiOrderSection(state: UiState, vm: MainViewModel) {
     val s = state.settings
     fun set(change: (Settings) -> Settings) = vm.updateSettings(change)
-    Text("Ред на доставчиците", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-    Hint("Въпроси, обяснения и обзор: първият с ключ; при грешка, отказ или лимит — следващият. Заглавията — винаги само Groq/Gemini.")
+    TipBox("Всички могат да имат ключ — отговаря първият, другите са резерв при грешка или лимит. Заглавията — винаги само Groq/Gemini.",
+        "Groq + Gemini (безплатни). По желание един платен най-горе: Claude или OpenAI за качество, DeepSeek за най-ниска цена.")
+    Text("Ред на доставчиците", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
     val order = s.aiOrder
     for ((i, p) in order.withIndex()) {
         val has = state.keys[p] == true
-        val free = p in AiClient.FREE
-        Column(Modifier.padding(vertical = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${i + 1}.", color = Muted, modifier = Modifier.width(26.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(AiClient.NAMES[p] ?: p, fontWeight = if (has) FontWeight.SemiBold else FontWeight.Normal, color = if (has) androidx.compose.material3.MaterialTheme.colorScheme.onSurface else Muted)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val cost = COST[p] ?: if (free) Cost.FREE else Cost.PAID
-                        Pill(cost.label, cost.color)
-                        Hint(if (has) "  ключът е запазен" else "  няма ключ", if (has) Buy else Muted)
-                    }
-                }
-                TextButton(onClick = { set { it.copy(aiOrder = order.move(i, -1)) } }, enabled = i > 0) { Text("↑") }
-                TextButton(onClick = { set { it.copy(aiOrder = order.move(i, 1)) } }, enabled = i < order.size - 1) { Text("↓") }
-            }
-            if (has) {
+        val cost = COST[p] ?: if (p in AiClient.FREE) Cost.FREE else Cost.PAID
+        SourceRow(AiClient.NAMES[p] ?: p, cost, if (has) "ключът е запазен" else "няма ключ", if (has) Buy else Muted, has, Guides.ai(p), rank = i + 1,
+            onUp = if (i > 0) ({ set { it.copy(aiOrder = order.move(i, -1)) } }) else null,
+            onDown = if (i < order.size - 1) ({ set { it.copy(aiOrder = order.move(i, 1)) } }) else null,
+            extra = if (!has) null else ({
                 val auto = AiClient.DEFAULT_MODEL[p]?.let { "празно = $it" } ?: if (p == AiClient.CUSTOM) "задължително" else "празно = автоматично"
                 ModelField("Модел ($auto)", s.model(p)) { v -> set { it.withModel(p, v) } }
                 if (p == AiClient.CUSTOM) {
@@ -171,8 +169,7 @@ internal fun AiOrderSection(state: UiState, vm: MainViewModel) {
                     }
                     if (s.customAiBase.isNotBlank() && AiClient.customUrl(s.customAiBase) == null) Hint("Адресът трябва да започва с https://", Warn)
                 }
-            }
-        }
+            }))
     }
     HorizontalDivider(Modifier.padding(vertical = 8.dp))
     Text("Дневен лимит извън Groq и Gemini", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -188,26 +185,20 @@ internal fun AiOrderSection(state: UiState, vm: MainViewModel) {
 internal fun ResultsSection(state: UiState, vm: MainViewModel) {
     val s = state.settings
     fun set(change: (Settings) -> Settings) = vm.updateSettings(change)
-    Hint("Безплатният календар на ForexFactory няма резултати. Те се търсят от източниците по-долу — по-горният заменя по-долния, ако резултатът се различава. " +
-        "Ако самият календар даде резултата, той е с предимство. При всяка новина пише откъде е резултатът.")
+    TipBox("И четирите заедно — така е най-сигурно.", "Редът по подразбиране: официални → услуга с ключ → заглавия → AI (най-несигурен, затова последен).")
+    Hint("Безплатният календар на ForexFactory няма резултати. Те се търсят от източниците по-долу — по-горният заменя по-долния, ако резултатът се различава. При всяка новина пише откъде е резултатът.")
     val order = s.resultOrder
     for ((i, r) in order.withIndex()) {
         val on = r !in s.resultOff
         val needsKey = r == Results.API && state.keys[DataKeys.JBLANKED] != true && state.keys[DataKeys.FMP] != true
-        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${i + 1}.", color = Muted, modifier = Modifier.width(26.dp))
-            Column(Modifier.weight(1f)) {
-                Text(Results.NAMES[r] ?: r, fontSize = 14.sp, color = if (on) androidx.compose.material3.MaterialTheme.colorScheme.onSurface else Muted)
-                Hint(Results.HINTS[r].orEmpty())
-                if (r == Results.API) Hint("Цената на JBlanked и FMP не е потвърдена — виж до ключовете им.")
-                if (on && needsKey) Hint("Няма ключ за JBlanked или FMP — пропуска се.", Warn)
-            }
-            TextButton(onClick = { set { it.copy(resultOrder = order.move(i, -1)) } }, enabled = i > 0) { Text("↑") }
-            TextButton(onClick = { set { it.copy(resultOrder = order.move(i, 1)) } }, enabled = i < order.size - 1) { Text("↓") }
-            Switch(on, { v -> set { it.copy(resultOff = if (v) it.resultOff - r else it.resultOff + r) } })
-        }
+        val cost = if (r == Results.API) Cost.CHECK else Cost.FREE
+        SourceRow(Results.NAMES[r] ?: r, cost, if (on && needsKey) "няма ключ за JBlanked или FMP — пропуска се" else null, Warn, on, Guides.result(r), rank = i + 1,
+            onUp = if (i > 0) ({ set { it.copy(resultOrder = order.move(i, -1)) } }) else null,
+            onDown = if (i < order.size - 1) ({ set { it.copy(resultOrder = order.move(i, 1)) } }) else null,
+            checked = on, onCheck = { v -> set { it.copy(resultOff = if (v) it.resultOff - r else it.resultOff + r) } },
+            note = Results.HINTS[r])
     }
-    state.calendar.resultsError?.let { Hint("Последна грешка при JBlanked/FMP: $it", Warn) }
+    state.calendar.resultsError?.let { Notice("Последна грешка при JBlanked/FMP: $it") }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -216,9 +207,11 @@ internal fun FeedsSection(state: UiState, vm: MainViewModel) {
     val s = state.settings
     fun set(change: (Settings) -> Settings) = vm.updateSettings(change)
     fun change(id: String, f: (Feed) -> Feed) = set { cur -> cur.copy(feeds = cur.feeds.map { if (it.id == id) f(it) else it }) }
+    TipBox("3–5 новинарски + централните банки + 1–2 статистики. Повече само забавят превода (AI превежда до 20 заглавия на проверка).",
+        "FXStreet + investingLive (банки) + Google News: Forex; банките на валутите, които търгуваш; Статистика Канада.")
     Row(verticalAlignment = Alignment.CenterVertically) {
         Pill(Cost.FREE.label, Cost.FREE.color)
-        Hint("  Всички RSS източници са безплатни и без ключ. Finnhub и Alpha Vantage искат ключ (безплатен план).")
+        Hint("  Всички RSS са безплатни и без ключ. Finnhub и Alpha Vantage искат ключ (безплатен план).")
     }
     for ((kind, title) in Feeds.KINDS) {
         val list = s.feeds.filter { it.kind == kind }
@@ -275,6 +268,7 @@ private fun FeedRow(f: Feed, state: UiState, onEnable: (Boolean) -> Unit, onUrl:
                     !f.checked -> Hint("Адресът не е проверен — включи го и виж дали отговаря.", Muted)
                 }
             }
+            HelpIcon(Guides.feed(f))
             if (!api) TextButton(onClick = { edit = !edit }) { Text(if (edit) "✕" else "✎", fontSize = 14.sp) }
             Switch(f.enabled, onEnable)
         }
@@ -289,5 +283,67 @@ private fun FeedRow(f: Feed, state: UiState, onEnable: (Boolean) -> Unit, onUrl:
                 if (f.custom) TextButton(onClick = onDelete) { Text("Изтрий", color = Sell) }
             }
         }
+    }
+}
+
+/** Източниците на цени: ред, включване, цена, състояние и „?“. */
+@Composable
+internal fun PriceSourcesSection(state: UiState, vm: MainViewModel) {
+    val s = state.settings
+    fun set(change: (Settings) -> Settings) = vm.updateSettings(change)
+    TipBox("Колкото искаш, но наведнъж работи само първият с ключ — другите са резерв при отказ или лимит.",
+        "Tiingo + Twelve Data (безплатни). OANDA демо — трети резерв или основен, ако търгуваш при OANDA. Polygon — само ако вече плащаш.")
+    val order = PriceSources.normalize(s.priceOrder)
+    val blocked = state.prices.blocked.filterValues { it.until > state.now }
+    for ((i, p) in order.withIndex()) {
+        val on = p !in s.priceOff
+        val has = state.keys[p] == true
+        val cost = if (p in PriceSources.FREE) Cost.FREE else Cost.PAID
+        val (status, color) = when {
+            !has -> "няма ключ — пропуска се" to Muted
+            !on -> "изключен" to Muted
+            blocked[p] != null -> "ограничен до ${MarketTime.label(blocked[p]!!.until, state.now)}" to Warn
+            else -> "ключът е запазен" to Buy
+        }
+        SourceRow(PriceSources.NAMES[p] ?: p, cost, status, color, on && has, Guides.price(p), rank = i + 1,
+            onUp = if (i > 0) ({ set { it.copy(priceOrder = order.move(i, -1)) } }) else null,
+            onDown = if (i < order.size - 1) ({ set { it.copy(priceOrder = order.move(i, 1)) } }) else null,
+            checked = on, onCheck = { v -> set { it.copy(priceOff = if (v) it.priceOff - p else it.priceOff + p) } },
+            extra = if (p == PriceSources.OANDA && has) ({
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(!s.oandaLive, { set { it.copy(oandaLive = false) } }, label = { Text("демо сметка") })
+                    FilterChip(s.oandaLive, { set { it.copy(oandaLive = true) } }, label = { Text("истинска сметка") })
+                }
+            }) else null)
+    }
+    val sources = state.prices.quotes.values.map { it.source }.distinct()
+    Hint(if (sources.isEmpty()) "Още няма изтеглени цени." else "Последните цени са от: " + sources.joinToString(), Muted)
+    Hint("Не са вградени: TraderMade (безплатно ~1000 заявки на месец — не стигат) и cTrader (иска регистрирано приложение). Подробно — в „?“ горе.", Muted)
+}
+
+/** Източниците на календара: включване, цена, нужен ключ, последна проверка и „?“. */
+@Composable
+internal fun CalendarSourcesSection(state: UiState, vm: MainViewModel) {
+    val s = state.settings
+    fun set(change: (Settings) -> Settings) = vm.updateSettings(change)
+    Notice("ForexFactory дава безплатно само текущата седмица (неделя – събота) — новата се появява в неделя. За следващите седмици включи още източници.")
+    TipBox("Всички заедно — повторенията се махат автоматично.",
+        "Безплатно: ForexFactory + Централни банки + ONS. За пълни следващи седмици с прогнози — ЕДИН платен (FMP или Finnhub).")
+    for (id in CalendarSources.ALL) {
+        val on = id in s.calendarOn
+        val key = CalendarSources.KEY[id]
+        val hasKey = key == null || state.keys[key] == true
+        val st = state.calendar.sources[id]
+        val cost = when (id) { in CalendarSources.FREE -> Cost.FREE; CalendarSources.FMP -> Cost.CHECK; else -> Cost.PAID }
+        val (status, color) = when {
+            !hasKey -> "нужен е ключ (Ключове → Данни)" to (if (on) Warn else Muted)
+            !on -> "изключен" to Muted
+            st == null -> "още не е проверен" to Muted
+            st.error != null -> "грешка: ${st.error}" to Warn
+            else -> "OK · ${st.count} събития · ${MarketTime.label(st.ok, state.now)}" to Muted
+        }
+        SourceRow(CalendarSources.name(id), cost, status, color, on && hasKey, Guides.calendar(id),
+            checked = on, onCheck = { v -> set { it.copy(calendarOn = if (v) it.calendarOn + id else it.calendarOn - id) } },
+            note = if (id == CalendarSources.BANKS && on) "Датите стигат до ${CalendarSources.BANKS_UNTIL.monthValue}.${CalendarSources.BANKS_UNTIL.year}." else null)
     }
 }
