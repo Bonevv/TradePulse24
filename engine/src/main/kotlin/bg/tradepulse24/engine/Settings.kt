@@ -3,10 +3,26 @@ package bg.tradepulse24.engine
 import kotlinx.serialization.Serializable
 import java.io.File
 
-/** Ключовете се пазят криптирани от приложението; тук само се подават. Никога не се записват в обикновени файлове. */
-data class Keys(val tiingo: String = "", val twelve: String = "", val groq: String = "", val gemini: String = "") {
+/**
+ * Ключовете се пазят криптирани от приложението; тук само се подават. Никога не се записват в обикновени файлове.
+ * extra — платените AI доставчици (openai, anthropic…) и услугите за данни (jblanked, fmp, finnhub, alphavantage).
+ */
+data class Keys(val tiingo: String = "", val twelve: String = "", val groq: String = "", val gemini: String = "", val extra: Map<String, String> = emptyMap()) {
     val hasPrices: Boolean get() = tiingo.isNotBlank() || twelve.isNotBlank()
-    val hasAi: Boolean get() = groq.isNotBlank() || gemini.isNotBlank()
+
+    fun get(name: String): String = when (name) {
+        "tiingo" -> tiingo; "twelve" -> twelve; AiClient.GROQ -> groq; AiClient.GEMINI -> gemini
+        else -> extra[name].orEmpty()
+    }.trim()
+
+    fun has(name: String) = get(name).isNotEmpty()
+
+    /** Ключовете за AI по доставчик (само попълнените). */
+    fun ai(): Map<String, String> = AiClient.ALL.associateWith { get(it) }.filterValues { it.isNotEmpty() }
+
+    /** Безплатен AI (за превод на заглавия) и какъвто и да е AI (за въпроси, обяснения, обзор). */
+    val hasFreeAi: Boolean get() = groq.isNotBlank() || gemini.isNotBlank()
+    val hasAi: Boolean get() = ai().isNotEmpty()
 }
 
 @Serializable
@@ -47,9 +63,19 @@ data class Settings(
     /** Чети отговорите на AI на глас и при писан въпрос (при гласов въпрос — винаги). */
     val speakAnswers: Boolean = false,
     val feeds: List<Feed> = Feeds.DEFAULT,
-    val aiOrder: List<String> = listOf(AiClient.GROQ, AiClient.GEMINI),
+    /** Редът на AI доставчиците: първият с ключ отговаря, при лимит или грешка — следващият. */
+    val aiOrder: List<String> = AiClient.DEFAULT_ORDER,
     val groqModel: String = "",
     val geminiModel: String = "",
+    /** Ръчно зададени модели за платените доставчици (празно = автоматично / подразбиращият се). */
+    val aiModels: Map<String, String> = emptyMap(),
+    /** „Друг“ доставчик, съвместим с OpenAI: адрес (напр. https://…/v1). Ключът е в криптираното хранилище. */
+    val customAiBase: String = "",
+    /** Най-много платени AI заявки на ден (общо за всички платени доставчици). */
+    val paidAiLimit: Int = 100,
+    /** Редът на източниците на резултати в календара и изключените. */
+    val resultOrder: List<String> = Results.DEFAULT_ORDER,
+    val resultOff: Set<String> = emptySet(),
     /** Управление на риска: сметка, валута на сметката и риск на сделка в %. 0 = не е въведена. */
     val balance: Double = 0.0,
     val accountCurrency: String = "USD",
@@ -76,9 +102,20 @@ data class Settings(
 
     fun impactOk(impact: String): Boolean = impact == "high" || (eventImpact == "medium" && impact == "medium")
 
+    /** Моделите по доставчик: ръчните + старите полета за Groq и Gemini. */
+    fun models(): Map<String, String> = aiModels + mapOf(AiClient.GROQ to groqModel, AiClient.GEMINI to geminiModel)
+
+    fun model(provider: String): String = models()[provider].orEmpty()
+
+    /** Включените източници на резултати, по реда им. */
+    fun results(): List<String> = Results.normalize(resultOrder).filter { it !in resultOff }
+
+    /** Вида на всеки източник на заглавия (за реда на резултатите). */
+    fun feedKinds(): Map<String, String> = feeds.associate { it.id to it.kind }
+
     companion object {
         fun load(file: File): Settings = runCatching { JSON.decodeFromString(serializer(), file.readText()) }.getOrDefault(Settings())
-            .let { s -> s.copy(feeds = Feeds.DEFAULT.map { d -> s.feeds.firstOrNull { it.id == d.id }?.let { d.copy(enabled = it.enabled) } ?: d } + s.feeds.filter { f -> Feeds.DEFAULT.none { it.id == f.id } }) }
+            .let { s -> s.copy(feeds = Feeds.merge(s.feeds), aiOrder = AiClient.normalize(s.aiOrder), resultOrder = Results.normalize(s.resultOrder)) }
         fun save(file: File, settings: Settings) = writeAtomic(file, JSON.encodeToString(serializer(), settings))
     }
 }

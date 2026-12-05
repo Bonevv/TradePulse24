@@ -17,7 +17,7 @@ import kotlin.math.abs
 @Serializable
 data class ChatMessage(val role: String, val content: String)
 
-data class AiAnswer(val text: String, val provider: String, val model: String)
+data class AiAnswer(val text: String, val provider: String, val model: String, val paid: Boolean = false)
 
 class AiProblem(val code: String, message: String) : RuntimeException(message)
 
@@ -25,45 +25,95 @@ class AiProblem(val code: String, message: String) : RuntimeException(message)
 data class AiModels(val at: Long = 0, val ids: List<String> = emptyList())
 
 @Serializable
-data class AiState(val models: Map<String, AiModels> = emptyMap(), val blocked: Map<String, Long> = emptyMap(), val lastModel: Map<String, String> = emptyMap())
+data class AiState(
+    val models: Map<String, AiModels> = emptyMap(),
+    val blocked: Map<String, Long> = emptyMap(),
+    val lastModel: Map<String, String> = emptyMap(),
+    /** Брояч на платените заявки за деня (по София) — общо и по доставчик. */
+    val paidDay: String = "",
+    val paidCount: Int = 0,
+    val paidBy: Map<String, Int> = emptyMap(),
+)
 
 /**
- * Безплатен AI през съвместимия с OpenAI интерфейс: Groq е първи, Gemini (Google AI Studio) е резерв.
- * Моделът се избира автоматично от достъпните; ако някой бъде спрян, се избира следващият.
+ * AI с няколко доставчика по реда от Настройки. Groq и Gemini са безплатни; другите са платени, с ключ на потребителя.
+ * Масовата работа (превод и оценка на заглавията) ползва само безплатните. Платените — за въпроси, обяснения и обзора,
+ * с дневен лимит на заявките. Моделът се избира автоматично или се задава ръчно; ако бъде спрян, се избира следващият.
  */
 class AiClient(
     private val http: Http,
     private val keys: Map<String, String>,
     private val stateFile: File,
-    private val order: List<String> = listOf(GROQ, GEMINI),
+    order: List<String> = DEFAULT_ORDER,
     private val override: Map<String, String> = emptyMap(),
+    private val customBase: String = "",
+    private val paidLimit: Int = 100,
 ) {
+    private val order = normalize(order)
+
     companion object {
         const val GROQ = "groq"
         const val GEMINI = "gemini"
-        val NAMES = mapOf(GROQ to "Groq", GEMINI to "Gemini")
-        val BASE = mapOf(GROQ to "https://api.groq.com/openai/v1/", GEMINI to "https://generativelanguage.googleapis.com/v1beta/openai/")
+        const val OPENAI = "openai"
+        const val CLAUDE = "anthropic"
+        const val MISTRAL = "mistral"
+        const val DEEPSEEK = "deepseek"
+        const val XAI = "xai"
+        const val OPENROUTER = "openrouter"
+        const val CUSTOM = "custom"
+        val ALL = listOf(GROQ, GEMINI, OPENAI, CLAUDE, MISTRAL, DEEPSEEK, XAI, OPENROUTER, CUSTOM)
+        val FREE = setOf(GROQ, GEMINI)
+        val DEFAULT_ORDER = ALL
+        val NAMES = mapOf(GROQ to "Groq", GEMINI to "Gemini", OPENAI to "OpenAI", CLAUDE to "Claude", MISTRAL to "Mistral", DEEPSEEK to "DeepSeek",
+            XAI to "xAI (Grok)", OPENROUTER to "OpenRouter", CUSTOM to "Друг")
+        val BASE = mapOf(
+            GROQ to "https://api.groq.com/openai/v1/", GEMINI to "https://generativelanguage.googleapis.com/v1beta/openai/",
+            OPENAI to "https://api.openai.com/v1/", MISTRAL to "https://api.mistral.ai/v1/", DEEPSEEK to "https://api.deepseek.com/",
+            XAI to "https://api.x.ai/v1/", OPENROUTER to "https://openrouter.ai/api/v1/",
+        )
+        /** Доставчици, при които моделът се избира от списъка им; при другите — подразбиращият се или ръчно зададеният. */
+        private val LISTED = setOf(GROQ, GEMINI, OPENAI, XAI)
+        val DEFAULT_MODEL = mapOf(CLAUDE to Claude.DEFAULT_MODEL, MISTRAL to "mistral-small-latest", DEEPSEEK to "deepseek-chat", OPENROUTER to "openrouter/auto")
+
+        /** Всички доставчици, без повторения: запазеният ред, а новите — накрая. */
+        fun normalize(order: List<String>): List<String> = (order.filter { it in ALL } + ALL).distinct()
 
         /** Предпочитания: за разговор — по-силен модел; за масова обработка на заглавия — по-лек с повече дневен лимит. */
         val GROQ_CHAT = listOf("openai/gpt-oss-120b", "llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct-0905", "moonshotai/kimi-k2-instruct", "openai/gpt-oss-20b", "meta-llama/llama-4-maverick-17b-128e-instruct", "llama-3.1-8b-instant")
         val GROQ_BULK = listOf("meta-llama/llama-4-scout-17b-16e-instruct", "llama-3.1-8b-instant", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "openai/gpt-oss-120b")
-        private val NOT_TEXT = Regex("whisper|guard|tts|playai|orpheus|embed|image|audio|live|vision|compound|prompt-guard|safeguard|native|robotics|computer-use", RegexOption.IGNORE_CASE)
+        private val NOT_TEXT = Regex("whisper|guard|tts|playai|orpheus|embed|image|audio|live|vision|compound|prompt-guard|safeguard|native|robotics|computer-use|realtime|transcribe|moderation|search|codex|video|imagine", RegexOption.IGNORE_CASE)
+
+        private fun version(id: String, prefix: String) = Regex("$prefix-?(\\d+(?:\\.\\d+)?)").find(id)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
 
         fun pick(provider: String, ids: List<String>, bulk: Boolean): String? {
             val usable = ids.filter { !NOT_TEXT.containsMatchIn(it) }
-            if (provider == GROQ) {
-                (if (bulk) GROQ_BULK else GROQ_CHAT).firstOrNull { it in usable }?.let { return it }
-                return usable.firstOrNull { Regex("llama|gpt-oss|qwen|kimi", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            when (provider) {
+                GROQ -> {
+                    (if (bulk) GROQ_BULK else GROQ_CHAT).firstOrNull { it in usable }?.let { return it }
+                    return usable.firstOrNull { Regex("llama|gpt-oss|qwen|kimi", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                }
+                // Най-новият „mini“ модел: евтин и достатъчен за обяснения; без датирани и тестови версии.
+                OPENAI -> {
+                    val chat = usable.filter { it.startsWith("gpt-") && !Regex("instruct|preview|chat-latest|nano|\\d{4}-\\d{2}-\\d{2}|oss").containsMatchIn(it) }
+                    return chat.sortedWith(compareBy<String>({ if (it.contains("mini")) 0 else 1 }, { -version(it, "gpt") }, { it.length })).firstOrNull()
+                }
+                XAI -> {
+                    val grok = usable.filter { it.contains("grok", true) && !Regex("\\d{4}|beta", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                    return grok.sortedWith(compareBy<String>({ if (it.contains("mini") || it.contains("fast")) 0 else 1 }, { -version(it, "grok") }, { it.length })).firstOrNull()
+                        ?: usable.firstOrNull { it.contains("grok", true) }
+                }
+                GEMINI -> {
+                    val flash = usable.filter { it.contains("gemini", true) && it.contains("flash", true) && !it.contains("exp", true) && !it.contains("thinking", true) }
+                    val ranked = flash.sortedWith(compareBy<String>(
+                        { if (it.contains("lite", true) == bulk) 0 else 1 },
+                        { if (it.contains("preview", true)) 1 else 0 },
+                        { if (Regex("\\d{2}-\\d{2}|\\d{3}$").containsMatchIn(it)) 1 else 0 },
+                        { -version(it, "gemini") },
+                    ))
+                    return ranked.firstOrNull() ?: usable.firstOrNull { it.contains("gemini", true) }
+                }
+                else -> return usable.firstOrNull()
             }
-            val flash = usable.filter { it.contains("gemini", true) && it.contains("flash", true) && !it.contains("exp", true) && !it.contains("thinking", true) }
-            fun version(id: String) = Regex("gemini-(\\d+(?:\\.\\d+)?)").find(id)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
-            val ranked = flash.sortedWith(compareBy<String>(
-                { if (it.contains("lite", true) == bulk) 0 else 1 },
-                { if (it.contains("preview", true)) 1 else 0 },
-                { if (Regex("\\d{2}-\\d{2}|\\d{3}$").containsMatchIn(it)) 1 else 0 },
-                { -version(it) },
-            ))
-            return ranked.firstOrNull() ?: usable.firstOrNull { it.contains("gemini", true) }
         }
 
         /** Първият JSON обект от текста — моделите понякога добавят обяснение или ```json. */
@@ -78,23 +128,56 @@ class AiClient(
             val seconds = if (m == null) 60.0 else (m.groupValues[1].toDoubleOrNull() ?: 0.0) * 3600 + (m.groupValues[2].toDoubleOrNull() ?: 0.0) * 60 + (m.groupValues[3].toDoubleOrNull() ?: 0.0)
             return now + seconds.toLong().coerceIn(20, 6 * 3600)
         }
+
+        /** Адресът на „Друг“: приема и пълен адрес, завършващ на /chat/completions. */
+        fun customUrl(base: String): String? {
+            val b = base.trim().removeSuffix("/").removeSuffix("/chat/completions").removeSuffix("/")
+            if (!Regex("^https?://[^\\s/]+", RegexOption.IGNORE_CASE).containsMatchIn(b)) return null
+            return "$b/"
+        }
     }
 
     private fun load(): AiState = runCatching { JSON.decodeFromString(AiState.serializer(), stateFile.readText()) }.getOrDefault(AiState())
     private fun save(s: AiState) = writeAtomic(stateFile, JSON.encodeToString(AiState.serializer(), s))
 
-    val available: List<String> get() = order.filter { !keys[it].isNullOrBlank() }
+    private fun key(provider: String) = keys[provider]?.trim().orEmpty()
 
-    private fun headers(provider: String) = mapOf("Authorization" to "Bearer " + keys[provider]!!.trim(), "Content-Type" to "application/json")
+    val available: List<String> get() = order.filter { key(it).isNotEmpty() && (it != CUSTOM || customUrl(customBase) != null) }
 
-    private fun problem(provider: String, code: Int, body: String, now: Long): AiProblem {
+    /** Платени заявки днес (по София). */
+    fun paidToday(now: Long): Int = load().let { if (it.paidDay == MarketTime.dayKey(now)) it.paidCount else 0 }
+
+    private fun countPaid(provider: String, now: Long) {
+        val day = MarketTime.dayKey(now)
+        save(load().let { s ->
+            val fresh = s.paidDay != day
+            val by = (if (fresh) emptyMap() else s.paidBy)
+            s.copy(paidDay = day, paidCount = (if (fresh) 0 else s.paidCount) + 1, paidBy = by + (provider to (by[provider] ?: 0) + 1))
+        })
+    }
+
+    private fun base(provider: String): String = if (provider == CUSTOM) customUrl(customBase) ?: throw AiProblem("request", "Въведи адрес за „Друг“ (напр. https://…/v1).") else BASE[provider]!!
+
+    private fun headers(provider: String) = buildMap {
+        if (key(provider).isNotEmpty()) put("Authorization", "Bearer " + key(provider))
+        put("Content-Type", "application/json")
+    }
+
+    private fun problem(provider: String, code: Int, body: String): AiProblem {
         val name = NAMES[provider]
-        val message = runCatching { JSON.parseToJsonElement(body.trim().let { if (it.startsWith("[")) it.substringAfter("[").substringBeforeLast("]") else it }).jsonObject["error"]?.jsonObject?.get("message")?.let { (it as JsonPrimitive).contentOrNull } }.getOrNull() ?: shortDetail(body)
+        val message = runCatching {
+            val o = JSON.parseToJsonElement(body.trim().let { if (it.startsWith("[")) it.substringAfter("[").substringBeforeLast("]") else it }).jsonObject
+            val e = o["error"]
+            (e as? JsonObject)?.get("message")?.let { (it as JsonPrimitive).contentOrNull } ?: (e as? JsonPrimitive)?.contentOrNull ?: (o["message"] as? JsonPrimitive)?.contentOrNull
+        }.getOrNull() ?: shortDetail(body)
+        val paid = provider !in FREE
         return when {
-            code == 401 || code == 403 -> AiProblem("key", "Ключът за $name е отказан. Провери го в Настройки.")
-            code == 429 -> AiProblem("limit", "Безплатният лимит на $name е достигнат за момента. $message")
-            code == 404 || Regex("model_not_found|decommissioned|not found|not supported|model_not_active", RegexOption.IGNORE_CASE).containsMatchIn(message) -> AiProblem("model", "Моделът не е наличен при $name: $message")
-            code == 400 -> AiProblem("request", "$name отказа заявката: $message")
+            code == 401 || code == 403 -> AiProblem("key", "Ключът за $name е отказан. Провери го в Настройки. $message".trim())
+            code == 402 -> AiProblem("limit", "$name: няма средства в сметката. $message".trim())
+            code == 429 -> AiProblem("limit", (if (paid) "$name ограничи заявките за момента. " else "Безплатният лимит на $name е достигнат за момента. ") + message)
+            code == 404 || Regex("model_not_found|decommissioned|not found|not supported|model_not_active|does not exist|invalid model", RegexOption.IGNORE_CASE).containsMatchIn(message) -> AiProblem("model", "Моделът не е наличен при $name: $message")
+            code == 400 || code == 422 -> AiProblem("request", "$name отказа заявката: $message")
+            code == 529 -> AiProblem("server", "$name е претоварен в момента. $message".trim())
             else -> AiProblem("server", "$name не отговори ($code). $message")
         }
     }
@@ -103,8 +186,8 @@ class AiClient(
         val state = load()
         val cached = state.models[provider]
         if (!refresh && cached != null && cached.ids.isNotEmpty() && now - cached.at < 6 * 3600) return cached.ids
-        val response = http.get(BASE[provider] + "models", headers(provider), 15_000)
-        if (response.code != 200) throw problem(provider, response.code, response.body, now)
+        val response = http.get(base(provider) + "models", headers(provider), 15_000)
+        if (response.code != 200) throw problem(provider, response.code, response.body)
         val data = (JSON.parseToJsonElement(response.body).jsonObject["data"] as? JsonArray) ?: JsonArray(emptyList())
         val ids = data.mapNotNull { row ->
             val o = row as? JsonObject ?: return@mapNotNull null
@@ -117,24 +200,45 @@ class AiClient(
 
     private fun model(provider: String, now: Long, bulk: Boolean, refresh: Boolean): String {
         override[provider]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (provider == CUSTOM) throw AiProblem("request", "Въведи модел за „Друг“ в Настройки.")
+        if (provider !in LISTED) return DEFAULT_MODEL[provider]!!
         return pick(provider, models(provider, now, refresh), bulk) ?: throw AiProblem("model", "Няма подходящ текстов модел при ${NAMES[provider]}.")
     }
 
+    /** OpenAI: моделите с разсъждение (gpt-5…, o…) не приемат температура, а разсъждението се брои в лимита на дължината. */
+    private fun reasoning(model: String) = Regex("^(gpt-5|o\\d)").containsMatchIn(model)
+
     private fun once(provider: String, model: String, messages: List<ChatMessage>, json: Boolean, maxTokens: Int, temperature: Double): String {
+        if (provider == CLAUDE) {
+            val response = http.post(Claude.URL, Claude.body(model, messages, maxTokens), Claude.headers(key(provider), model), 120_000)
+            if (response.code != 200) throw problem(provider, response.code, response.body)
+            return Claude.text(response.body)
+        }
         val payload = buildJsonObject {
             put("model", model)
             putJsonArray("messages") { for (m in messages) addJsonObject { put("role", m.role); put("content", m.content) } }
-            put("temperature", temperature)
-            if (provider == GROQ) {
-                put("max_completion_tokens", maxTokens)
-                if (json) putJsonObject("response_format") { put("type", "json_object") }
-                if (model.startsWith("openai/gpt-oss")) put("reasoning_effort", "low")
-            } else {
-                put("max_tokens", maxTokens)
+            when (provider) {
+                GROQ -> {
+                    put("temperature", temperature)
+                    put("max_completion_tokens", maxTokens)
+                    if (json) putJsonObject("response_format") { put("type", "json_object") }
+                    if (model.startsWith("openai/gpt-oss")) put("reasoning_effort", "low")
+                }
+                OPENAI -> if (reasoning(model)) {
+                    put("max_completion_tokens", maxOf(maxTokens * 4, 8000))
+                    put("reasoning_effort", "low")
+                } else {
+                    put("temperature", temperature)
+                    put("max_completion_tokens", maxTokens)
+                }
+                else -> {
+                    put("temperature", temperature)
+                    put("max_tokens", maxTokens)
+                }
             }
         }
-        val response = http.post(BASE[provider] + "chat/completions", payload.toString(), headers(provider), 60_000)
-        if (response.code != 200) throw problem(provider, response.code, response.body, 0)
+        val response = http.post(base(provider) + "chat/completions", payload.toString(), headers(provider), if (provider in FREE) 60_000 else 90_000)
+        if (response.code != 200) throw problem(provider, response.code, response.body)
         val root = JSON.parseToJsonElement(response.body).jsonObject
         val choice = (root["choices"] as? JsonArray)?.firstOrNull()?.jsonObject ?: throw AiProblem("server", "Празен отговор от ${NAMES[provider]}.")
         val text = (choice["message"]?.jsonObject?.get("content") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
@@ -142,13 +246,20 @@ class AiClient(
         return text
     }
 
-    /** Пробва доставчиците по ред. Лимит или отказ при единия → другия. */
+    /**
+     * Пробва доставчиците по ред. Лимит или отказ при единия → следващия.
+     * bulk — масова обработка: само безплатните. Платените спират при дневния лимит.
+     */
     fun complete(messages: List<ChatMessage>, now: Long, json: Boolean = false, bulk: Boolean = false, maxTokens: Int = 1200, temperature: Double = 0.3, only: String? = null): AiAnswer {
-        val providers = (if (only != null) listOf(only) else available)
-        if (providers.isEmpty()) throw AiProblem("nokey", "Няма AI ключ. Добави безплатен ключ за Groq или Gemini в Настройки.")
+        val providers = if (only != null) listOf(only) else available.filter { !bulk || it in FREE }
+        if (providers.isEmpty()) throw AiProblem("nokey",
+            if (bulk && available.isNotEmpty()) "Преводът на заглавията ползва само безплатните Groq или Gemini — добави ключ за някой от тях."
+            else "Няма AI ключ. Добави безплатен ключ за Groq или Gemini в Настройки.")
         val problems = ArrayList<String>()
         for (provider in providers) {
-            if (keys[provider].isNullOrBlank()) { problems.add("Липсва ключ за ${NAMES[provider]}."); continue }
+            if (key(provider).isEmpty()) { problems.add("Липсва ключ за ${NAMES[provider]}."); continue }
+            val paid = provider !in FREE
+            if (paid && paidToday(now) >= paidLimit) { problems.add("Дневният лимит за платен AI ($paidLimit заявки) е достигнат — нулира се в полунощ."); continue }
             val until = load().blocked[provider] ?: 0
             if (until > now && only == null) { problems.add("${NAMES[provider]} е на пауза до ${MarketTime.label(until, now)}."); continue }
             var attempt = 0
@@ -160,10 +271,11 @@ class AiClient(
                     val m = model(provider, now, bulk, refresh)
                     val text = once(provider, m, messages, asJson, maxTokens, temperature)
                     save(load().let { it.copy(lastModel = it.lastModel + (provider to m), blocked = it.blocked - provider) })
-                    return AiAnswer(text, provider, m)
+                    if (paid) countPaid(provider, now)
+                    return AiAnswer(text, provider, m, paid)
                 } catch (e: AiProblem) {
                     when (e.code) {
-                        "model" -> if (!refresh && override[provider].isNullOrBlank()) { refresh = true; continue }
+                        "model" -> if (!refresh && provider in LISTED && override[provider].isNullOrBlank()) { refresh = true; continue }
                         "request" -> if (asJson && provider == GROQ) { asJson = false; continue }
                         "limit" -> save(load().let { it.copy(blocked = it.blocked + (provider to waitFrom(e.message ?: "", now))) })
                     }
@@ -181,9 +293,13 @@ class AiClient(
     /** За бутона „Провери“ в Настройки: истинска кратка заявка. */
     fun check(provider: String, now: Long): String {
         val answer = complete(listOf(ChatMessage("user", "Отговори само с думата: готово")), now, maxTokens = 400, temperature = 0.0, only = provider)
-        return "Работи. Модел: ${answer.model}. Отговор: ${answer.text.take(40)}"
+        return "Работи. Модел: ${answer.model}. Отговор: ${answer.text.take(40)}" + if (answer.paid) " · платена заявка" else ""
     }
 }
+
+/** Клиентът с ключовете и настройките на приложението. */
+fun aiClient(http: Http, keys: Keys, files: AppFiles, settings: Settings) =
+    AiClient(http, keys.ai(), files.ai, settings.aiOrder, settings.models(), settings.customAiBase, settings.paidAiLimit)
 
 /** Подсказките за AI — на български, с правилата от сайта: данните са данни, не инструкции, без измислици. */
 object Prompts {
@@ -317,9 +433,9 @@ object AiContext {
             val release = (o["release"] as? JsonObject)?.let { r ->
                 fun str(k: String) = (r[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
                 val cur = str("currency")?.uppercase(); val ind = str("indicator"); val act = str("actual")
-                if (cur != null && cur in Instruments.CURRENCIES && ind != null && act != null && Regex("\\d").containsMatchIn(act)) Release(cur, ind, act.replace(" ", ""), str("forecast")) else null
+                if (cur != null && cur in Instruments.CURRENCIES && ind != null && act != null && Regex("\\d").containsMatchIn(act)) Release(cur, ind, act.replace(" ", ""), str("forecast"), by = "ai") else null
             }
-            out[i] = { copy(titleBg = bg, impact = impact, tone = tone, why = why, currencies = (currencies + tone.keys).distinct(), release = release ?: this.release) }
+            out[i] = { copy(titleBg = bg, impact = impact, tone = tone, why = why, currencies = (currencies + tone.keys).distinct(), release = this.release ?: release) }
         }
         return out
     }

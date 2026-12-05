@@ -49,7 +49,7 @@
   };
 
   /* ---------------------------------------------------------- графика на сигнала */
-  // Индикаторите, които се рисуват върху цената (осцилаторите като RSI са в друг мащаб и не се рисуват).
+  // Индикаторите, които се рисуват върху цената (осцилаторите като RSI са в друг мащаб — те са в отделно поле отдолу).
   const OVERLAY = { ema: 1, sma: 1, kama: 1, bb: 1, keltner: 1, donchian: 1, st: ["line"], ichi: 1, ut: 1, chandelier: 1, ssl: 1 };
 
   // Стратегиите, писани с код, нямат описание; тук са средните и линиите, които ползват правилата им.
@@ -65,18 +65,71 @@
     ema_pullback: [{ ind: "ema", p: [20] }, { ind: "ema", p: [50] }],
   };
 
-  function operands(spec) {
+  // Осцилаторите (RSI, MACD, ADX…) са в свой мащаб — рисуват се в отделно поле под свещите, със същото приближаване.
+  const PANEL = { rsi: 1, stoch: 1, cci: 1, wpr: 1, mom: 1, ao: 1, macd: 1, adx: 1, atr: 1, demarker: 1, rvi: 1, sqz: ["val"] };
+  const PANEL_LEVELS = { rsi: [30, 70], stoch: [20, 80], cci: [-100, 100], wpr: [-80, -20], adx: [25], demarker: [0.3, 0.7] };
+  const PANEL_NAME = {
+    macd: (p) => `MACD(${p.join(", ")})`, adx: (p) => `ADX и DMI(${p[0]})`, stoch: (p) => `Стохастик(${p.join(", ")})`,
+    rvi: (p) => `RVI(${p[0]})`, sqz: () => "Импулс на Squeeze",
+  };
+  const ADX14 = [{ ind: "adx", p: [14] }];
+  const CODED_PANELS = {
+    graal: ADX14, psar: ADX14, dmi: ADX14, adx_pullback: ADX14,
+    bb_rsi: [{ ind: "rsi", p: [14] }], gold_scalper: [{ ind: "rsi", p: [14] }], squeeze: [{ ind: "sqz", line: "val" }],
+  };
+
+  /** Индикаторите в правилата (и огледалните им за продажба) + числата, с които се сравняват (нивата на осцилаторите). */
+  function operands(spec, levels) {
     const out = [];
     const add = (op) => { if (op && typeof op === "object" && op.ind) out.push(op); };
+    const level = (op, x) => {
+      if (!levels || !op || typeof op !== "object" || !op.ind || !Number.isFinite(x)) return;
+      (levels[op.ind] = levels[op.ind] || {})[x] = 1;
+    };
     const walk = (c) => {
       if (!c) return;
       if (c.cond) walk(c.cond);
       add(c.a); add(c.b);
+      level(c.a, c.b); level(c.b, c.a);
     };
     const conds = (spec.when || []).concat(spec.exit_when || []);
     for (const c of conds) { walk(c); if (FX.mirrorCond) walk(FX.mirrorCond(c)); }
     add(spec.trail_line);
     return out;
+  }
+
+  /** Поле с осцилатор: всички линии на индикатора (MACD: линия, сигнал, хистограма; ADX: ADX, +DI, −DI). */
+  function panel(op, s, from, specLevels) {
+    const def = FX.BUILDER_IND[op.ind], allow = PANEL[op.ind];
+    if (!def || !allow) return null;
+    const ser = op.tf && op.tf !== s.tf ? s.peer(op.tf) : s;
+    if (!ser) return null;
+    const p = op.p || def.params.map((x) => x[1]);
+    const raw = def.calc(ser, p);
+    if (!raw) return null;
+    const map = ser !== s ? s.align(ser.tf) : null;
+    const names = def.lines || [null];
+    const lines = [];
+    names.forEach((name, j) => {
+      if (Array.isArray(allow) && !allow.includes(name)) return;
+      const v = def.lines ? raw[j] : raw;
+      if (!v) return;
+      const values = [];
+      for (let i = from; i < s.n; i++) {
+        const k = map ? map[i] : i;
+        const x = k >= 0 ? v[k] : null;
+        values.push(Number.isFinite(x) ? x : null);
+      }
+      if (!values.some((x) => x !== null)) return;
+      const bars = name === "hist" || op.ind === "ao" || op.ind === "sqz";
+      lines.push({ label: def.label(p, name), values, bars });
+    });
+    if (!lines.length) return null;
+    const lv = Object.assign({}, ...(PANEL_LEVELS[op.ind] || []).map((x) => ({ [x]: 1 })), (specLevels || {})[op.ind] || {});
+    if (Number.isFinite(def.center)) lv[def.center] = 1;
+    const name = PANEL_NAME[op.ind] ? PANEL_NAME[op.ind](p) : def.label(p, names[0]);
+    const label = name + (ser !== s ? " · " + (FX.TIMEFRAMES[ser.tf] ? FX.TIMEFRAMES[ser.tf].label || ser.tf : ser.tf) : "");
+    return { key: JSON.stringify([op.ind, p, ser.tf]), label, lines, levels: Object.keys(lv).map(Number).sort((a, b) => a - b) };
   }
 
   function overlay(op, s, from) {
@@ -137,10 +190,21 @@
       const def = FX.BUILDER_IND[op.ind];
       try { hidden[def ? def.label(op.p || def.params.map((x) => x[1]), op.line || (def.lines ? def.lines[0] : null)) : op.ind] = 1; } catch (e) { hidden[op.ind] = 1; }
     };
-    const ops = strat.spec ? operands(strat.spec) : CODED_LINES[strat.key] || [];
+    const specLevels = {};
+    const ops = strat.spec ? operands(strat.spec, specLevels) : (CODED_LINES[strat.key] || []).concat(CODED_PANELS[strat.key] || []);
+    const panels = [], panelSeen = {};
+    for (const op of ops) {
+      if (!PANEL[op.ind] || panels.length >= 3) continue;
+      let pn = null;
+      try { pn = panel(op, s, from, specLevels); } catch (e) { pn = null; }
+      if (!pn || panelSeen[pn.key]) continue;
+      panelSeen[pn.key] = 1;
+      panels.push({ label: pn.label, lines: pn.lines, levels: pn.levels });
+    }
     if (ops.length) {
       const lo = Math.min(...bars.map((b) => b[3])), hi = Math.max(...bars.map((b) => b[2])), pad = (hi - lo) * 0.5;
       for (const op of ops) {
+        if (PANEL[op.ind] && panelSeen[JSON.stringify([op.ind, op.p || FX.BUILDER_IND[op.ind].params.map((x) => x[1]), op.tf && op.tf !== s.tf ? op.tf : s.tf])]) continue;
         let line = null;
         try { line = overlay(op, s, from); } catch (e) { line = null; }
         if (!line) { hide(op); continue; }
@@ -153,7 +217,7 @@
       }
     }
     const q = (input.quotes || {})[input.pair];
-    return JSON.stringify({ pair: input.pair, tf, strategy: strat.name, bars, trades, lines, coded: !ops.length, hidden: Object.keys(hidden),
+    return JSON.stringify({ pair: input.pair, tf, strategy: strat.name, bars, trades, lines, panels, coded: !strat.spec && !CODED_LINES[strat.key] && !CODED_PANELS[strat.key], hidden: Object.keys(hidden),
       quote: q ? num(q.price) : null, digits: s.info ? s.info.digits : null });
   };
 

@@ -81,6 +81,11 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
             }
         }
         fullLine("style") { StylePicker(state.settings.tradeStyle) { vm.setStyle(it) } }
+        val mine = state.trades.open
+        if (mine.isNotEmpty()) {
+            fullLine("h-mine") { SectionTitle("Моите сделки · ${mine.size} отворени") }
+            items(mine, key = { "m-" + it.id }) { MyTradeCard(it, state, vm) }
+        }
         fullLine("h-active") { SectionTitle("Активни сигнали · ${current.size} по ${groups.size} инструмента") }
         if (groups.size > 1) fullLine("filter") {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -95,6 +100,10 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
         if (recent.isNotEmpty()) {
             fullLine("h-recent") { SectionTitle("Последни 3 дни") }
             items(recent, key = { "r-" + it.id }) { ClosedCard(it, state, vm) }
+        }
+        if (state.trades.closed.isNotEmpty()) {
+            fullLine("h-hist") { SectionTitle("Моите сделки · история") }
+            fullLine("hist") { MyTradesHistory(state, vm) }
         }
         if (state.cycle.log.isNotEmpty()) {
             fullLine("h-log") { SectionTitle("Последни съобщения") }
@@ -172,9 +181,9 @@ private fun StatusPanel(state: UiState, vm: MainViewModel, openSettings: () -> U
             Text("Няма ключ за цени. Сигналите се смятат по вградената история (до ${MarketTime.label(state.coverage.values.filterNotNull().maxOrNull() ?: 0, state.now)}).", color = Warn, fontSize = 13.sp)
             TextButton(onClick = openSettings) { Text("Добави безплатен ключ (Tiingo) →") }
         }
-        if (state.keys[Secrets.GROQ] != true && state.keys[Secrets.GEMINI] != true) {
+        if (!state.hasAi()) {
             Hint("Без AI ключ: календарът и сигналите работят, но заглавията не се превеждат и Пулс не отговаря.", Warn)
-        }
+        } else if (!state.hasFreeAi()) Hint("Без ключ за Groq или Gemini заглавията не се превеждат (платеният AI се ползва само за въпроси, обяснения и обзор).", Muted)
         if (!state.settings.voiceOn) Hint("🔇 Гласът е изключен (Настройки → Глас). Известията остават.", Muted)
         val stale = state.prices.quotes.filterKeys { k -> state.selection.any { it.endsWith("|$k") } }.filterValues { open && state.now - it.time > 45 * 60 }
         if (stale.isNotEmpty()) Hint("Стари цени: " + stale.entries.joinToString { "${Instruments.get(it.key)?.name} (${(state.now - it.value.time) / 60} мин)" }, Warn)
@@ -232,6 +241,7 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
             Text("📈", fontSize = 18.sp, modifier = Modifier.clickable { vm.openChart(s) }.padding(horizontal = 8.dp))
             Pill(if (s.status == "open") "Отворена" else "Чакаща", if (s.status == "open") Info else Muted)
         }
+        EnteredMark(s, state)
         if (advice != null) Text(advice.headline, color = toneColor(advice.tone), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
         else if (quote == null) Hint("Няма текуща цена — не мога да кажа дали още може да се влезе.", Warn)
         // Важни новини за валутите на инструмента: предстоящи до 4 ч. и излезли до 1 ч. — как засягат точно този сигнал.
@@ -242,7 +252,7 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
         Text(brief, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
         Hint((if (s.style == "swing") "суинг" else "дневна") + " · сигнал ${MarketTime.label(s.signalTime, state.now)}" +
             (s.fillTime?.let { " · вход ${MarketTime.label(it, state.now)}" } ?: "") + (s.validUntil?.takeIf { s.status != "open" }?.let { " · валиден до ${MarketTime.label(it, state.now)}" } ?: "") +
-            if (expanded) "" else " · докосни за лот и цели")
+            if (expanded) "" else " · докосни за лот, цели и „Влязох“")
         if (expanded) {
             Spacer(Modifier.height(6.dp))
             if (s.status == "open") {
@@ -280,11 +290,15 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
                 Text("Изход:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 for (r in s.exitRules) Hint("• $r", MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            var entering by rememberSaveable(s.id + "in") { mutableStateOf(false) }
             FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { vm.openChart(s) }) { Text("📈 Графика") }
+                Button(onClick = { entering = !entering }, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Buy, contentColor = Color(0xFF0B1220))) { Text("✅ Влязох") }
+                OutlinedButton(onClick = { vm.openChart(s) }) { Text("📈 Графика") }
                 OutlinedButton(onClick = { vm.readSignal(s) }) { Text("🔊 Прочети") }
                 OutlinedButton(onClick = { vm.askAbout(s); openAsk() }) { Text("Пулс: обясни") }
             }
+            Hint("„Влязох“ записва сделката ти по този сигнал: следя печалбата, стопа и целите и напомням, ако стратегията излезе или премести стопа.", Muted)
+            if (entering) EnterTradeForm(s, state, vm) { entering = false }
         }
     }
 }

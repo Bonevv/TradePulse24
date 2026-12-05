@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -46,19 +47,9 @@ import androidx.compose.ui.unit.sp
 import bg.tradepulse24.app.BuildConfigInfo
 import bg.tradepulse24.app.Secrets
 import bg.tradepulse24.app.Voice
-import bg.tradepulse24.engine.AiClient
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.Settings
-
-private data class KeyInfo(val name: String, val title: String, val why: String, val url: String, val urlText: String)
-
-private val KEYS = listOf(
-    KeyInfo(Secrets.TIINGO, "Tiingo — цени (основен)", "Безплатно: 50 заявки на час, 1000 на ден. Стига за 8 инструмента на 15 минути.", "https://www.tiingo.com/account/api/token", "tiingo.com → Account → API Token"),
-    KeyInfo(Secrets.TWELVE, "Twelve Data — цени (резерв + дневни свещи)", "Безплатно: 800 заявки на ден, 8 в минута.", "https://twelvedata.com/account/api-keys", "twelvedata.com → API Keys"),
-    KeyInfo(Secrets.GROQ, "Groq — AI (основен)", "Безплатно, бърз. Ключът започва с gsk_.", "https://console.groq.com/keys", "console.groq.com → API Keys"),
-    KeyInfo(Secrets.GEMINI, "Gemini — AI (резерв)", "Безплатно от Google AI Studio.", "https://aistudio.google.com/apikey", "aistudio.google.com → Get API key"),
-)
 
 @Composable
 fun SettingsScreen(state: UiState, vm: MainViewModel) {
@@ -69,7 +60,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         Column(Modifier.widthIn(max = 760.dp).align(Alignment.CenterHorizontally)) {
             SectionTitle("Ключове (пазят се криптирани само в този телефон)")
-            for (k in KEYS) KeyField(k, state.keys[k.name] == true, state.checking == k.name, vm) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(k.url))) } }
+            KeysSection(state, vm)
 
             SectionTitle("Глас")
             Panel {
@@ -135,7 +126,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                 Toggle("Известия за сигнали", s.notifySignals) { v -> set { it.copy(notifySignals = v) } }
                 Toggle("Известия за новини (напомняния и резултати)", s.notifyEvents) { v -> set { it.copy(notifyEvents = v) } }
                 Text("Напомняне преди новина", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (m in listOf(0, 5, 10, 15, 30)) FilterChip(s.eventMinutes == m, { set { it.copy(eventMinutes = m) } }, label = { Text(if (m == 0) "без" else "$m мин") })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -147,10 +138,8 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
 
             SectionTitle("AI")
             Panel {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(s.aiOrder.firstOrNull() == AiClient.GROQ, { set { it.copy(aiOrder = listOf(AiClient.GROQ, AiClient.GEMINI)) } }, label = { Text("Първо Groq") })
-                    FilterChip(s.aiOrder.firstOrNull() == AiClient.GEMINI, { set { it.copy(aiOrder = listOf(AiClient.GEMINI, AiClient.GROQ)) } }, label = { Text("Първо Gemini") })
-                }
+                AiOrderSection(state, vm)
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Toggle("Кратки отговори (за глас)", s.shortAnswers) { v -> set { it.copy(shortAnswers = v) } }
                 Toggle("Превеждай и оценявай заглавията с AI", s.headlineAi) { v -> set { it.copy(headlineAi = v) } }
                 Toggle("Сутрешен обзор в делнични дни", s.briefAuto) { v -> set { it.copy(briefAuto = v) } }
@@ -158,23 +147,13 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                 Hint(if (s.aiExplain) "За всяка важна новина: едно обяснение до 3 ч. преди нея и едно след резултата (до 2 на проверка). Другите — с бутона „Обясни с AI“ в Календар."
                     else "Изключено: влиянието се показва по правила. Обяснение от AI — само с бутона „Обясни с AI“ при новината.", Muted)
                 Row(verticalAlignment = Alignment.CenterVertically) { Hint("Час на обзора: "); Stepper(s.briefHour, 5..12) { v -> set { it.copy(briefHour = v) } } }
-                ModelField("Модел Groq (празно = автоматично)", s.groqModel) { v -> set { it.copy(groqModel = v) } }
-                ModelField("Модел Gemini (празно = автоматично)", s.geminiModel) { v -> set { it.copy(geminiModel = v) } }
             }
 
+            SectionTitle("Резултати от календара — откъде и в какъв ред")
+            Panel { ResultsSection(state, vm) }
+
             SectionTitle("Източници на заглавия")
-            Panel {
-                for (f in s.feeds) {
-                    val st = state.headlines.status[f.id]
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(f.name, fontSize = 14.sp)
-                            if (st != null) Hint(if (st.ok) "OK · ${st.count} заглавия · ${MarketTime.label(st.at, state.now)}" else "Грешка: ${st.error}", if (st.ok) Muted else Warn)
-                        }
-                        Switch(f.enabled, { v -> set { cur -> cur.copy(feeds = cur.feeds.map { if (it.id == f.id) it.copy(enabled = v) else it }) } })
-                    }
-                }
-            }
+            Panel { FeedsSection(state, vm) }
 
             SectionTitle("Данни")
             Panel {
@@ -191,7 +170,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
 }
 
 @Composable
-private fun KeyField(k: KeyInfo, saved: Boolean, checking: Boolean, vm: MainViewModel, open: () -> Unit) {
+internal fun KeyField(k: KeyInfo, saved: Boolean, checking: Boolean, vm: MainViewModel, open: () -> Unit) {
     var value by rememberSaveable(k.name) { mutableStateOf("") }
     var show by rememberSaveable(k.name + "s") { mutableStateOf(false) }
     Panel(Modifier.padding(bottom = 8.dp)) {
@@ -215,7 +194,7 @@ private fun KeyField(k: KeyInfo, saved: Boolean, checking: Boolean, vm: MainView
 }
 
 @Composable
-private fun Toggle(text: String, value: Boolean, onChange: (Boolean) -> Unit) {
+internal fun Toggle(text: String, value: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f), fontSize = 14.sp)
         Switch(value, onChange)
@@ -232,7 +211,7 @@ private fun Stepper(value: Int, range: IntRange, onChange: (Int) -> Unit) {
 }
 
 @Composable
-private fun ModelField(label: String, value: String, onSave: (String) -> Unit) {
+internal fun ModelField(label: String, value: String, onSave: (String) -> Unit) {
     var text by rememberSaveable(label, value) { mutableStateOf(value) }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
         OutlinedTextField(text, { text = it.trim() }, Modifier.weight(1f), label = { Text(label, fontSize = 12.sp) }, singleLine = true)

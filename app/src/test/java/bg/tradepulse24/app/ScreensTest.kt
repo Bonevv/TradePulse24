@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import android.graphics.Canvas
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
@@ -78,6 +80,12 @@ class ScreensTest {
         writeAtomic(f.headlines, JSON.encodeToString(HeadlineState.serializer(), HeadlineState(headlines, now)))
         writeAtomic(f.cycle, JSON.encodeToString(CycleState.serializer(), CycleState(lastRun = now - 120, log = listOf(Announcement("a", "signal", now - 900, "Нов сигнал · XAU/USD", "покупка над 2650,5 · стоп 2640", "", false)))))
         writeAtomic(f.brief, JSON.encodeToString(Brief.serializer(), Brief("d", now - 3000, "Днес в 15:30 излизат данните за заетостта в САЩ. Златото е близо до рекорда.", "gpt-oss-120b")))
+        // Моите сделки: отворена по пробива на Дончиан и две затворени.
+        val mine = bg.tradepulse24.engine.MyTrades.open(signals[2], 1, 2641.5, 0.06, 2633.0, 2657.0, 2665.0, now - 2900, "USD", "по сигнала, малко по-късно")
+        val done = bg.tradepulse24.engine.MyTrades.open(signals[3], -1, 0.6612, 0.5, 0.6640, 0.6560, null, now - 86000, "USD")
+        var book = bg.tradepulse24.engine.TradeBook(open = listOf(mine))
+        book = bg.tradepulse24.engine.MyTrades.close(bg.tradepulse24.engine.MyTrades.add(book, done), done.id, 0.6570, now - 4000, "tp1") { null }
+        f.saveTrades(book)
         f.saveChat(listOf(ChatMessage("user", "Какво да следя днес?"), ChatMessage("assistant", "Основното събитие е докладът за заетостта в САЩ в 15:30. Внимавай с отворената позиция по USD/JPY.")))
     }
 
@@ -88,6 +96,25 @@ class ScreensTest {
             dir = last.dir, fillPrice = last.fillPrice, fillTime = last.fillTime, stop = last.stop, stop0 = last.stop0, tp1 = last.fillPrice!! + 2 * (last.fillPrice!! - last.stop0!!))
         return signal to data
     }
+
+    /** Графиката с поле за RSI(14) под свещите (смята се тук от свещите в примера). */
+    private fun chartWithRsi(): Pair<Signal, bg.tradepulse24.engine.ChartData> {
+        val (s, d) = chartSample()
+        val closes = d.bars.map { it[4] }
+        val rsi = MutableList<Double?>(closes.size) { null }
+        var gain = 0.0; var loss = 0.0
+        for (i in 1 until closes.size) {
+            val ch = closes[i] - closes[i - 1]
+            val g = maxOf(ch, 0.0); val l = maxOf(-ch, 0.0)
+            if (i <= 14) { gain += g / 14; loss += l / 14 } else { gain = (gain * 13 + g) / 14; loss = (loss * 13 + l) / 14 }
+            if (i >= 14) rsi[i] = if (loss == 0.0) 100.0 else 100 - 100 / (1 + gain / loss)
+        }
+        val panel = bg.tradepulse24.engine.ChartPanel("RSI(14)", listOf(bg.tradepulse24.engine.ChartLine("RSI(14)", rsi)), listOf(30.0, 50.0, 70.0))
+        return s to d.copy(panels = listOf(panel))
+    }
+
+    /** Списъкът със сигналите е мързелив: първо се превърта до реда с ключа. */
+    private fun scrollTo(key: String) { compose.onAllNodes(hasScrollToKeyAction())[0].performScrollToKey(key); compose.waitForIdle() }
 
     private fun shoot(name: String, tab: Tab, expect: String, prepare: (MainViewModel) -> Unit = {}, action: () -> Unit = {}) {
         val vm = MainViewModel(app)
@@ -105,12 +132,13 @@ class ScreensTest {
         File(out, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignals() = shoot("phone-1-signals", Tab.SIGNALS, "Активни сигнали")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignals() = shoot("phone-1-signals", Tab.SIGNALS, "Активни сигнали") { scrollTo("h-active") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNews() = shoot("phone-2-news", Tab.NEWS, "Нови работни места")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAsk() = shoot("phone-3-ask", Tab.ASK, "докладът за заетостта")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategies() = shoot("phone-4-strategies", Tab.STRATEGIES, "Следиш")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettings() = shoot("phone-5-settings", Tab.SETTINGS, "Tiingo")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalDetail() = shoot("phone-6-signal-detail", Tab.SIGNALS, "Примерни цели") {
+        scrollTo("h-active")
         compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Супертренд", substring = true)[0].performClick()
@@ -121,9 +149,46 @@ class ScreensTest {
         compose.onAllNodesWithText("Изтегли и инсталирай", substring = true)[0].performScrollTo()
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNewsImpact() = shoot("phone-8-news-impact", Tab.NEWS, "Твой сигнал USD/JPY")
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsWait() = shoot("phone-9-signal-news", Tab.SIGNALS, "Изчакай — след")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsWait() = shoot("phone-9-signal-news", Tab.SIGNALS, "Изчакай — след") { scrollTo("h-active") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneChart() = shoot("phone-10-chart", Tab.SIGNALS, "EMA(9)", prepare = { vm -> chartSample().let { (s, d) -> vm.showChart(s, d) } })
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletChart() = shoot("tablet-3-chart", Tab.SIGNALS, "Сделки на стратегията тук", prepare = { vm -> chartSample().let { (s, d) -> vm.showChart(s, d) } })
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneChartRsi() = shoot("phone-11-chart-rsi", Tab.SIGNALS, "нива 30, 50, 70", prepare = { vm -> chartWithRsi().let { (s, d) -> vm.showChart(s, d) } })
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCalendarWeek() = shoot("phone-12-calendar-week", Tab.NEWS, "Тази седмица") {
+        compose.onAllNodesWithText("Седмица")[0].performClick()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCalendarDay() = shoot("phone-13-calendar-day", Tab.NEWS, "Утре, ") {
+        compose.onAllNodesWithText("Ден")[0].performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("▶")[0].performClick()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMyTrades() = shoot("phone-14-my-trades", Tab.SIGNALS, "По сигнал: Пробив на Дончиан")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterTrade() = shoot("phone-15-enter-trade", Tab.SIGNALS, "Цена на входа") {
+        scrollTo("h-active")
+        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Супертренд", substring = true)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("✅ Влязох")[0].performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Запиши")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeHistory() = shoot("phone-16-trade-history", Tab.SIGNALS, "печеливши 1") { scrollTo("hist") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsAi() = shoot("phone-17-settings-ai", Tab.SETTINGS, "Ред на доставчиците") {
+        compose.onAllNodesWithText("Дневен лимит на платените заявки")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsResults() = shoot("phone-18-settings-results", Tab.SETTINGS, "Официални статистики") {
+        compose.onAllNodesWithText("Официални статистики")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsFeeds() = shoot("phone-19-settings-feeds", Tab.SETTINGS, "Статистика Канада") {
+        compose.onAllNodesWithText("Статистика Канада", substring = true)[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsKeys() = shoot("phone-20-settings-keys", Tab.SETTINGS, "Claude (Anthropic)") {
+        compose.onAllNodesWithText("Платен AI", substring = true)[0].performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Claude (Anthropic)")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletCalendarWeek() = shoot("tablet-4-calendar-week", Tab.NEWS, "Тази седмица") {
+        compose.onAllNodesWithText("Седмица")[0].performClick()
+    }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletNews() = shoot("tablet-2-news", Tab.NEWS, "Нови работни места")
 }

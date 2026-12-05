@@ -59,6 +59,19 @@ class EngineTest {
             t = System.currentTimeMillis()
         }
         assertTrue("поне една стратегия има линии върху цената", withLines > 0)
+        // Осцилаторите — в отделно поле, със същия брой стойности и нивата от правилата.
+        val rsi = engine.chart(now, store, "lib_rsi_30_70-H1", "EURUSD", 200)
+        assertNull(rsi.error)
+        val panel = rsi.panels.single()
+        assertTrue(panel.label, panel.label.startsWith("RSI(14)"))
+        assertEquals(200, panel.lines[0].values.size)
+        assertTrue(panel.levels.toString(), panel.levels.containsAll(listOf(30.0, 50.0, 70.0)))
+        assertTrue("RSI не е в „без рисуване“", rsi.hidden.none { it.startsWith("RSI") })
+        val macd = engine.chart(now, store, "lib_macd_signal-H1", "EURUSD", 200).panels.single()
+        assertEquals(listOf(false, false, true), macd.lines.map { it.bars })
+        val coded = engine.chart(now, store, "graal-H1", "EURUSD", 200)
+        assertEquals(listOf("ADX(14)", "+DI(14)", "−DI(14)"), coded.panels.single().lines.map { it.label })
+        println("Полета: ${rsi.panels.map { it.label to it.levels }} · ${macd.label} · ${coded.panels.map { it.label }}")
         val bad = engine.chart(now, store, "няма-H1", "EURUSD")
         assertNotNull(bad.error)
     }

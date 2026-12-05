@@ -7,12 +7,27 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Източник на заглавия. kind: news — новинарски сайт; bank — централна банка; official — официална статистика
+ * (резултатите в текста са първоизточник); api — услуга с ключ (Finnhub, Alpha Vantage).
+ * edited — потребителят е сменил адреса; custom — добавен от потребителя; checked — адресът е проверен при писането на приложението.
+ */
 @Serializable
-data class Feed(val id: String, val name: String, val url: String, val enabled: Boolean = true, val currencies: List<String> = emptyList())
+data class Feed(
+    val id: String,
+    val name: String,
+    val url: String,
+    val enabled: Boolean = true,
+    val currencies: List<String> = emptyList(),
+    val kind: String = "news",
+    val edited: Boolean = false,
+    val custom: Boolean = false,
+    val checked: Boolean = true,
+)
 
-/** Обявен резултат на икономически показател, разпознат в заглавие. */
+/** Обявен резултат на икономически показател, разпознат в заглавие или в текст. by = "ai" — извлечен от AI. */
 @Serializable
-data class Release(val currency: String, val indicator: String, val actual: String, val forecast: String? = null)
+data class Release(val currency: String, val indicator: String, val actual: String, val forecast: String? = null, val by: String? = null)
 
 @Serializable
 data class Headline(
@@ -30,6 +45,8 @@ data class Headline(
     val tone: Map<String, Int> = emptyMap(),
     val why: String? = null,
     val release: Release? = null,
+    /** Още резултати от текста на официалните статистики (един бюлетин съобщава няколко показателя). */
+    val extra: List<Release> = emptyList(),
 )
 
 @Serializable
@@ -39,18 +56,46 @@ data class FeedStatus(val ok: Boolean, val at: Long, val count: Int = 0, val err
 data class HeadlineState(val items: List<Headline> = emptyList(), val updated: Long = 0, val status: Map<String, FeedStatus> = emptyMap())
 
 object Feeds {
-    /** Безплатни източници. Централните банки са първоизточник; FXStreet и Google News дават пазарния фон. */
+    const val FINNHUB = "finnhub"
+    const val ALPHA_VANTAGE = "alphavantage"
+    val KINDS = linkedMapOf("news" to "Новини", "bank" to "Централни банки", "official" to "Официална статистика", "api" to "Услуги с ключ")
+
+    /**
+     * Безплатни източници. Централните банки и статистиките са първоизточник; FXStreet, investingLive и Google News дават пазарния фон.
+     * Адресите с checked = false не са проверени от приложението — включи ги и виж дали отговарят (адресът може да се смени).
+     */
     val DEFAULT = listOf(
         Feed("fxstreet", "FXStreet", "https://www.fxstreet.com/rss/news"),
-        Feed("fed", "Федерален резерв (САЩ)", "https://www.federalreserve.gov/feeds/press_all.xml", true, listOf("USD")),
-        Feed("ecb", "ЕЦБ", "https://www.ecb.europa.eu/rss/press.html", true, listOf("EUR")),
-        Feed("boe", "Английска централна банка", "https://www.bankofengland.co.uk/rss/news", true, listOf("GBP")),
+        Feed("investinglive_cb", "investingLive: централни банки", "https://investinglive.com/feed/centralbank"),
+        Feed("investinglive", "investingLive (бивш ForexLive): всички", "https://investinglive.com/feed", false, checked = false),
         Feed("google", "Google News: Forex", "https://news.google.com/rss/search?q=forex+OR+%22central+bank%22+OR+%22dollar%22+when:1d&hl=en-US&gl=US&ceid=US:en"),
-        Feed("boj", "Японска централна банка", "https://www.boj.or.jp/en/rss/whatsnew.xml", false, listOf("JPY")),
-        Feed("rba", "Резервна банка на Австралия", "https://www.rba.gov.au/rss/rss-cb-media-releases.xml", false, listOf("AUD")),
-        Feed("boc", "Канадска централна банка", "https://www.bankofcanada.ca/content_type/press-releases/feed/", false, listOf("CAD")),
         Feed("gold", "Google News: злато", "https://news.google.com/rss/search?q=gold+price+when:1d&hl=en-US&gl=US&ceid=US:en", false, listOf("XAU")),
+        Feed("fed", "Федерален резерв (САЩ)", "https://www.federalreserve.gov/feeds/press_all.xml", true, listOf("USD"), "bank"),
+        Feed("ecb", "ЕЦБ", "https://www.ecb.europa.eu/rss/press.html", true, listOf("EUR"), "bank"),
+        Feed("boe", "Английска централна банка", "https://www.bankofengland.co.uk/rss/news", true, listOf("GBP"), "bank"),
+        Feed("snb", "Швейцарска национална банка", "https://www.snb.ch/public/rss/en/news", true, listOf("CHF"), "bank"),
+        Feed("rbnz", "Резервна банка на Нова Зеландия", "https://www.rbnz.govt.nz/feeds/news", true, listOf("NZD"), "bank"),
+        Feed("boj", "Японска централна банка", "https://www.boj.or.jp/en/rss/whatsnew.xml", false, listOf("JPY"), "bank"),
+        Feed("rba", "Резервна банка на Австралия", "https://www.rba.gov.au/rss/rss-cb-media-releases.xml", false, listOf("AUD"), "bank"),
+        Feed("boc", "Канадска централна банка", "https://www.bankofcanada.ca/content_type/press-releases/feed/", false, listOf("CAD"), "bank"),
+        Feed("statcan", "Статистика Канада (The Daily)", "https://www150.statcan.gc.ca/n1/rss/dai-quo/0-eng.atom", true, listOf("CAD"), "official"),
+        Feed("bls", "Бюро по трудова статистика на САЩ (BLS)", "https://www.bls.gov/feed/bls_latest.rss", false, listOf("USD"), "official", checked = false),
+        Feed(FINNHUB, "Finnhub: Forex новини", "", true, kind = "api"),
+        Feed(ALPHA_VANTAGE, "Alpha Vantage: новини и настроение", "", true, kind = "api"),
     )
+
+    /** Нов собствен източник от адрес; id зависи от адреса. */
+    fun custom(name: String, url: String, kind: String = "news", currencies: List<String> = emptyList()) =
+        Feed("custom-" + Calendar.id(url.trim(), "feed", 0), name.trim().ifEmpty { url.trim().substringAfter("//").substringBefore("/") }, url.trim(), true, currencies, kind, custom = true, checked = false)
+
+    /** Запазените настройки + новите източници от приложението. Смененият от потребителя адрес се пази. */
+    fun merge(saved: List<Feed>): List<Feed> =
+        DEFAULT.map { d ->
+            saved.firstOrNull { it.id == d.id }?.let { u ->
+                val edited = u.edited && u.url.isNotBlank() && u.url != d.url
+                d.copy(enabled = u.enabled, url = if (edited) u.url else d.url, edited = edited)
+            } ?: d
+        } + saved.filter { f -> DEFAULT.none { it.id == f.id } }
 
     private val TAGS: List<Pair<String, Regex>> = listOf(
         "USD" to """\b(Fed|FOMC|Powell|U\.S\.|US|USD|dollar|Treasur\w*|payrolls?|NFP|Wall Street|White House|Trump)\b""",
@@ -139,6 +184,60 @@ object Releases {
     }
 }
 
+/**
+ * Резултати от текста на официалните статистики: „Employment rose by 50,000 (+0.2%) in November, and the unemployment rate fell
+ * 0.1 percentage points to 6.5%.“ Валутата е известна от източника. Всяко изречение и част с „and“ се проверява поотделно.
+ */
+object Official {
+    private val VERBS = Regex("\\b(rose|rises|rise|increased|increases|fell|falls|fall|decreased|decreases|declined|declines|edged up|edged down|edges up|edges down|" +
+        "was up|were up|was down|were down|grew|grows|contracted|contracts|was unchanged|remained|remains|was|were|came in|stood|ticked up|ticked down|advanced|dropped|gained|lost)\\b", RegexOption.IGNORE_CASE)
+    private val DOWN = Regex("fell|falls|fall|decreased|decreases|declined|declines|edged down|edges down|was down|were down|contracted|contracts|ticked down|dropped|lost", RegexOption.IGNORE_CASE)
+    private const val NUM = "([+-]?\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(%|K|M|B|thousand|million|billion)?"
+    private val TO = Regex("\\bto\\s+(?:a\\s+(?:seasonally adjusted\\s+)?(?:annual rate of\\s+)?)?$NUM", RegexOption.IGNORE_CASE)
+    private val BY = Regex("^\\s*(?:by\\s+|at\\s+|of\\s+)?(?:an?\\s+)?$NUM", RegexOption.IGNORE_CASE)
+    private val YY = Regex("year over year|year-over-year|12 months|12-month|from a year earlier|annual|y/y", RegexOption.IGNORE_CASE)
+    private val MM = Regex("month over month|month-over-month|from the previous month|monthly|m/m|seasonally adjusted basis in", RegexOption.IGNORE_CASE)
+    private val QQ = Regex("quarter over quarter|quarter-over-quarter|from the previous quarter|quarterly|q/q", RegexOption.IGNORE_CASE)
+    private val LEAD = Regex("^(?:over|in|for|during) the (?:last|past|previous) \\d+ months,?\\s*", RegexOption.IGNORE_CASE)
+    private val NUMBER = Regex(NUM, RegexOption.IGNORE_CASE)
+    private val COLON = Regex("^([A-Za-z][A-Za-z0-9 ()'/&-]{2,70}?):\\s*$NUM", RegexOption.IGNORE_CASE)
+
+    private fun value(m: MatchResult): String {
+        val unit = when (m.groupValues[2].lowercase()) { "thousand" -> "K"; "million" -> "M"; "billion" -> "B"; else -> m.groupValues[2].uppercase() }
+        return m.groupValues[1].replace(",", "").removePrefix("+") + unit
+    }
+
+    fun fromText(text: String, currency: String): List<Release> {
+        if (currency !in Instruments.CURRENCIES) return emptyList()
+        val clean = text.replace(Regex("\\bper ?cent\\b", RegexOption.IGNORE_CASE), "%").replace(Regex("(\\d)\\s+%"), "$1%").replace(Regex("\\s+"), " ")
+        val out = ArrayList<Release>()
+        for (raw in clean.split(Regex("(?<=[.;])\\s+|,\\s+(?:and|while|whereas)\\s+|;\\s*"))) {
+            var clause = raw.trim().trimEnd('.')
+            val lead = LEAD.find(clause)
+            var period = if (lead != null) "y/y" else ""
+            if (lead != null) clause = clause.substring(lead.range.last + 1)
+            // „Consumer Price Index: 0.3% in Oct 2026“
+            val colon = COLON.find(clause)
+            if (colon != null) {
+                NUMBER.find(clause, colon.groupValues[1].length + 1)?.let { out.add(Release(currency, colon.groupValues[1].trim(), value(it))) }
+                continue
+            }
+            val verb = VERBS.find(clause) ?: continue
+            var indicator = clause.substring(0, verb.range.first).trim().removePrefix("The ").removePrefix("the ").trim().trimEnd(',')
+            if (indicator.length < 3 || indicator.length > 70 || !indicator.first().isLetter()) continue
+            val rest = clause.substring(verb.range.last + 1)
+            val to = TO.find(rest)
+            val by = BY.find(rest)
+            val v = when { to != null -> value(to); by != null -> value(by); else -> continue }
+            val signed = if (to == null && DOWN.matches(verb.value) && !v.startsWith("-") && v.trimEnd('%', 'K', 'M', 'B') != "0") "-$v" else v
+            if (period.isEmpty()) period = when { YY.containsMatchIn(rest) -> "y/y"; QQ.containsMatchIn(rest) -> "q/q"; MM.containsMatchIn(rest) -> "m/m"; else -> "" }
+            if (period.isNotEmpty() && !Regex("[ym]/[ym]|q/q", RegexOption.IGNORE_CASE).containsMatchIn(indicator)) indicator = "$indicator $period"
+            out.add(Release(currency, indicator, signed))
+        }
+        return out.distinctBy { it.indicator.lowercase() to it.actual }.take(6)
+    }
+}
+
 /** Прост и търпелив четец на RSS 2.0 и Atom — без зависимост от платформата. */
 object Rss {
     private val ENTITIES = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ", "#39" to "'")
@@ -189,9 +288,12 @@ object Rss {
             val link = tag(b, "link")?.let { clean(it) }?.takeIf { it.isNotEmpty() }
                 ?: Regex("<link[^>]*href=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(b)?.groupValues?.get(1) ?: ""
             val t = time(tag(b, "pubDate", "published", "updated", "dc:date")) ?: now
-            val summary = clean(tag(b, "description", "summary", "content") ?: "").take(400)
+            val full = clean(tag(b, "description", "summary", "content") ?: "")
+            val summary = full.take(400)
             val id = Calendar.id(title.lowercase(), feed.id, 0)
-            Headline(id, feed.id, source, title, link, minOf(t, now), summary, Feeds.tag("$title $summary", feed.currencies), release = Releases.fromTitle(title))
+            // Официалните статистики: резултатите са в текста, а валутата е на държавата на източника.
+            val official = if (feed.kind == "official" && feed.currencies.size == 1) Official.fromText("$title. ${full.take(1500)}", feed.currencies[0]) else emptyList()
+            Headline(id, feed.id, source, title, link, minOf(t, now), summary, Feeds.tag("$title $summary", feed.currencies), release = Releases.fromTitle(title), extra = official)
         }
     }
 

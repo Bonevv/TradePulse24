@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import bg.tradepulse24.engine.AiClient
+import bg.tradepulse24.engine.DataKeys
 import bg.tradepulse24.engine.Keys
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -49,7 +51,7 @@ class Secrets(context: Context) {
         if (clean.isEmpty()) prefs.edit().remove(name).apply() else prefs.edit().putString(name, encrypt(clean)).apply()
     }
 
-    fun keys(): Keys = Keys(get(TIINGO), get(TWELVE), get(GROQ), get(GEMINI))
+    fun keys(): Keys = Keys(get(TIINGO), get(TWELVE), get(GROQ), get(GEMINI), EXTRA.associateWith { get(it) }.filterValues { it.isNotEmpty() })
 
     companion object {
         const val TIINGO = "tiingo"
@@ -58,5 +60,12 @@ class Secrets(context: Context) {
         const val GEMINI = "gemini"
         /** Само за обновления от частно GitHub хранилище (fine-grained токен с право само за четене). */
         const val GITHUB = "github"
+
+        /** Платени AI доставчици и „Друг“ (съвместим с OpenAI адрес). */
+        val PAID_AI = listOf(AiClient.OPENAI, AiClient.CLAUDE, AiClient.MISTRAL, AiClient.DEEPSEEK, AiClient.XAI, AiClient.OPENROUTER, AiClient.CUSTOM)
+        /** Ключове за данни: резултати от календара и новини. */
+        val DATA = listOf(DataKeys.JBLANKED, DataKeys.FMP, DataKeys.FINNHUB, DataKeys.ALPHA_VANTAGE)
+        val EXTRA = PAID_AI + DATA
+        val ALL = listOf(TIINGO, TWELVE, GROQ, GEMINI) + EXTRA + GITHUB
     }
 }

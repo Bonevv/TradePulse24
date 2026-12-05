@@ -24,7 +24,13 @@ import bg.tradepulse24.engine.Settings
 import bg.tradepulse24.engine.Signal
 import bg.tradepulse24.engine.SignalRun
 import bg.tradepulse24.engine.Speech
+import bg.tradepulse24.engine.DataCheck
+import bg.tradepulse24.engine.MyTrade
+import bg.tradepulse24.engine.MyTrades
+import bg.tradepulse24.engine.TradeBook
+import bg.tradepulse24.engine.aiClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,6 +72,10 @@ data class UiState(
     val chartSignal: Signal? = null,
     val chart: bg.tradepulse24.engine.ChartData? = null,
     val chartLoading: Boolean = false,
+    /** Моите сделки (бутонът „Влязох“). */
+    val trades: TradeBook = TradeBook(),
+    /** Платени AI заявки днес (за брояча в Настройки). */
+    val paidToday: Int = 0,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -88,7 +98,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             UiState(
                 ready = true, now = nowSeconds(), run = files.run(), calendar = files.calendar(), headlines = files.headlines(), cycle = files.cycleState(),
                 brief = files.brief(), settings = settings, prices = files.store.state(),
-                keys = listOf(Secrets.TIINGO, Secrets.TWELVE, Secrets.GROQ, Secrets.GEMINI, Secrets.GITHUB).associateWith { app.secrets.get(it).isNotEmpty() },
+                keys = Secrets.ALL.associateWith { app.secrets.get(it).isNotEmpty() },
+                trades = files.trades(),
+                paidToday = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).paidToday(nowSeconds()) }.getOrDefault(0),
                 selection = settings.selection(app.catalog),
                 coverage = Instruments.KEYS.associateWith { runCatching { files.store.bars(it, Bars.M15).lastOrNull()?.get(0)?.toLong() }.getOrNull() },
                 chat = files.chat(),
@@ -199,7 +211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val answer = withContext(Dispatchers.IO) { Assistant(app.files, app.http, app.secrets.keys()).ask(q, nowSeconds(), focus) }
-                _state.update { it.copy(chatInfo = "${AiClient.NAMES[answer.provider]} · ${answer.model}") }
+                _state.update { it.copy(chatInfo = "${AiClient.NAMES[answer.provider]} · ${answer.model}" + if (answer.paid) " · платена" else "") }
                 load()
                 if (spoken || _state.value.settings.speakAnswers) voice.say(answer.text, _state.value.settings.speechRate, flush = true)
             } catch (e: Throwable) {
@@ -310,11 +322,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (it.code == 200) "Tiingo приема ключа." else "Tiingo отказа (${it.code}): ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" }
                         Secrets.TWELVE -> app.http.get("https://api.twelvedata.com/api_usage", mapOf("Authorization" to "apikey $key")).let {
                             if (it.code == 200 && !it.body.contains("\"error\"")) "Twelve Data приема ключа. ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" else "Twelve Data отказа: ${bg.tradepulse24.engine.shortDetail(it.body, 120)}" }
+                        in Secrets.DATA -> DataCheck.check(app.http, name, key, nowSeconds())
                         else -> Assistant(app.files, app.http, app.secrets.keys()).check(name, nowSeconds())
                     }
                 }.getOrElse { it.message ?: it.javaClass.simpleName }
             }
             _state.update { it.copy(checking = null, message = result) }
+            load()
         }
+    }
+
+    // ---------------------------------------------------------------- моите сделки
+
+    /** Записът на сделките чака текущия цикъл (той също ги проверява). */
+    private fun trades(done: String? = null, change: (TradeBook) -> TradeBook) = viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) { Cycle.LOCK.withLock { app.files.saveTrades(change(app.files.trades())) } }
+            if (done != null) say(done)
+        } catch (e: Throwable) {
+            say("Моите сделки: " + (e.message ?: e.javaClass.simpleName))
+        }
+        load()
+    }
+
+    private fun quote(pair: String): Double? = _state.value.prices.quotes[pair]?.price
+
+    /** „Влязох“: сделката се пази с връзка към сигнала, по който е влязъл потребителят. */
+    fun enterTrade(signal: Signal, dir: Int, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, note: String) {
+        val t = MyTrades.open(signal, dir, entry, lots, stop, tp1, tp2, nowSeconds(), _state.value.settings.accountCurrency, note.trim())
+        trades("Записано в „Моите сделки“ — ще следя стопа и целите.") { MyTrades.add(it, t) }
+    }
+
+    fun closeTrade(id: String, price: Double, reason: String) =
+        trades("Сделката е затворена и е в историята.") { MyTrades.close(it, id, price, nowSeconds(), reason, ::quote) }
+
+    fun updateTrade(t: MyTrade) = trades("Сделката е обновена.") { MyTrades.update(it, t) }
+
+    fun deleteTrade(id: String) = trades("Сделката е изтрита.") { MyTrades.delete(it, id) }
+
+    /** Графиката на сигнала, по който е сделката (ако сигналът още е в списъка). */
+    fun chartFor(t: MyTrade) {
+        val s = _state.value.run?.signals.orEmpty().firstOrNull { it.id == t.signalId }
+        if (s != null) openChart(s) else say("Сигналът вече не е в списъка — графиката не може да се отвори.")
     }
 }

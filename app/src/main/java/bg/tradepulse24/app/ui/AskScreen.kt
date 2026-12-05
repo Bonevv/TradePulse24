@@ -82,7 +82,9 @@ fun AskScreen(state: UiState, vm: MainViewModel) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Пулс", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Hint(if (state.keys["groq"] == true || state.keys["gemini"] == true) "Groq, с Gemini като резерв · вижда сигналите, календара и заглавията" else "Добави безплатен ключ за Groq или Gemini в Настройки", if (state.keys["groq"] == true || state.keys["gemini"] == true) Muted else Warn)
+                val ready = state.settings.aiOrder.filter { state.keys[it] == true }.map { bg.tradepulse24.engine.AiClient.NAMES[it] ?: it }
+                Hint(if (ready.isNotEmpty()) ready.first() + (if (ready.size > 1) ", резерв: " + ready.drop(1).joinToString() else "") + " · вижда сигналите, календара и заглавията"
+                    else "Добави AI ключ в Настройки (Groq или Gemini са безплатни)", if (ready.isNotEmpty()) Muted else Warn)
             }
             Text("Глас", fontSize = 12.sp, color = Muted)
             Switch(checked = state.settings.speakAnswers, onCheckedChange = { v -> vm.updateSettings { it.copy(speakAnswers = v) } }, modifier = Modifier.padding(horizontal = 6.dp))

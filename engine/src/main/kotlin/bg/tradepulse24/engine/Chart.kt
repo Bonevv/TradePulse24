@@ -23,9 +23,13 @@ data class ChartTrade(
     val orders: List<Order> = emptyList(),
 )
 
-/** Линия на индикатор от правилата на стратегията (EMA, Bollinger, Supertrend…), по една стойност за всяка свещ. */
+/** Линия на индикатор от правилата на стратегията (EMA, Bollinger, Supertrend…), по една стойност за всяка свещ. bars — хистограма (MACD). */
 @Serializable
-data class ChartLine(val label: String, val values: List<Double?>)
+data class ChartLine(val label: String, val values: List<Double?>, val bars: Boolean = false)
+
+/** Поле с осцилатор под свещите (RSI, MACD, ADX…): линиите му и нивата от правилата (напр. 30 и 70 за RSI). */
+@Serializable
+data class ChartPanel(val label: String, val lines: List<ChartLine>, val levels: List<Double> = emptyList())
 
 @Serializable
 data class ChartData(
@@ -36,9 +40,10 @@ data class ChartData(
     val bars: List<List<Double>> = emptyList(),
     val trades: List<ChartTrade> = emptyList(),
     val lines: List<ChartLine> = emptyList(),
+    val panels: List<ChartPanel> = emptyList(),
     /** Стратегия, написана с код: линиите ѝ не могат да се изведат автоматично. */
     val coded: Boolean = false,
-    /** Индикатори от правилата, които не се рисуват върху цената (RSI, MACD…). */
+    /** Индикатори от правилата, които не могат да се нарисуват (посока на Параболата, свещи на Хейкин Аши…). */
     val hidden: List<String> = emptyList(),
     val quote: Double? = null,
     val digits: Int? = null,

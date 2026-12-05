@@ -114,7 +114,7 @@ object Notifier {
 
     fun channels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(SIGNALS, "Сигнали", NotificationManager.IMPORTANCE_HIGH).apply { description = "Нови сигнали, входове, изходи и преместен стоп" })
+        manager.createNotificationChannel(NotificationChannel(SIGNALS, "Сигнали", NotificationManager.IMPORTANCE_HIGH).apply { description = "Нови сигнали, входове, изходи, преместен стоп и моите сделки" })
         manager.createNotificationChannel(NotificationChannel(NEWS, "Новини", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Напомняния преди важни новини, резултати и важни заглавия" })
         manager.createNotificationChannel(NotificationChannel(BRIEF, "Сутрешен обзор", NotificationManager.IMPORTANCE_LOW))
     }
@@ -144,8 +144,8 @@ object Notifier {
 
     fun post(context: Context, a: Announcement) {
         if (!allowed(context)) return
-        val channel = when (a.kind) { "signal" -> SIGNALS; "brief" -> BRIEF; else -> NEWS }
-        val tab = when (a.kind) { "signal" -> "signals"; else -> "news" }
+        val channel = when (a.kind) { "signal", "trade" -> SIGNALS; "brief" -> BRIEF; else -> NEWS }
+        val tab = when (a.kind) { "signal", "trade" -> "signals"; else -> "news" }
         val intent = Intent(context, MainActivity::class.java).putExtra(EXTRA_TAB, tab).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(context, a.key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(context, channel)
@@ -155,8 +155,8 @@ object Notifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(a.body))
             .setAutoCancel(true)
             .setContentIntent(pending)
-            .setCategory(if (a.kind == "signal") NotificationCompat.CATEGORY_RECOMMENDATION else NotificationCompat.CATEGORY_EVENT)
-            .setPriority(if (a.kind == "signal") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(if (a.kind == "signal" || a.kind == "trade") NotificationCompat.CATEGORY_RECOMMENDATION else NotificationCompat.CATEGORY_EVENT)
+            .setPriority(if (a.kind == "signal" || a.kind == "trade") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(a.key.hashCode(), n) }
     }

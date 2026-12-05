@@ -52,6 +52,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import bg.tradepulse24.engine.ChartData
+import bg.tradepulse24.engine.ChartPanel
 import bg.tradepulse24.engine.ChartTrade
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.Order
@@ -142,22 +143,27 @@ fun PriceChart(data: ChartData, signal: Signal?, modifier: Modifier = Modifier) 
     val grid = MaterialTheme.colorScheme.outlineVariant
     val onSurface = MaterialTheme.colorScheme.onSurface
     fun clampEnd(e: Float, c: Float) = e.coerceIn(min(8f, n.toFloat()), n + c * 0.25f)
-    Column(modifier) {
-        Canvas(Modifier.fillMaxWidth().weight(1f).background(bg)
-            .pointerInput(data) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
-                    val plotW = size.width - 62.dp.toPx()
-                    val c = (count / zoom).coerceIn(12f, n + 6f)
-                    val frac = (centroid.x / plotW).coerceIn(0f, 1f)
-                    val under = end - count + frac * count
-                    var e = under + (1 - frac) * c
-                    e -= pan.x / (plotW / c)
-                    count = c
-                    end = clampEnd(e, c)
-                }
+    // Същото местене и приближаване и в полетата с осцилатори — свещите и осцилаторът остават един под друг.
+    val gestures = Modifier
+        .pointerInput(data) {
+            detectTransformGestures { centroid, pan, zoom, _ ->
+                val plotW = size.width - 62.dp.toPx()
+                val c = (count / zoom).coerceIn(12f, n + 6f)
+                val frac = (centroid.x / plotW).coerceIn(0f, 1f)
+                val under = end - count + frac * count
+                var e = under + (1 - frac) * c
+                e -= pan.x / (plotW / c)
+                count = c
+                end = clampEnd(e, c)
             }
-            .pointerInput(data) { detectTapGestures(onDoubleTap = { count = first; end = n + 3f }) }
-        ) { drawChart(data, signal, levels, count, end, measurer, grid, onSurface) }
+        }
+        .pointerInput(data) { detectTapGestures(onDoubleTap = { count = first; end = n + 3f }) }
+    val panels = data.panels
+    Column(modifier) {
+        Canvas(Modifier.fillMaxWidth().weight(1f).background(bg).then(gestures)) { drawChart(data, signal, levels, count, end, measurer, grid, onSurface) }
+        for (panel in panels) Canvas(Modifier.fillMaxWidth().weight(if (panels.size > 1) 0.26f else 0.34f).background(bg).then(gestures)) {
+            drawPanel(data, panel, count, end, measurer, grid)
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = { val c = min(n + 6f, count * 1.5f); count = c; end = clampEnd(end, c) }) { Text("−") }
             OutlinedButton(onClick = { val c = max(12f, count / 1.5f); count = c; end = clampEnd(end, c) }) { Text("+") }
@@ -268,6 +274,72 @@ private fun DrawScope.drawChart(data: ChartData, signal: Signal?, levels: List<L
     data.quote?.let { tag(it, onSurface.copy(alpha = 0.85f), Color(0xFF0B1220)) }
 }
 
+/** Стойност на осцилатор за надписа: RSI 56,3; MACD 0,00042. */
+private fun oscText(v: Double): String = when {
+    kotlin.math.abs(v) >= 100 -> num(v, 0)
+    kotlin.math.abs(v) >= 1 -> num(v, 1)
+    kotlin.math.abs(v) >= 0.01 -> num(v, 3)
+    else -> num(v, 5)
+}
+
+/** Поле с осцилатор под свещите: същият хоризонтален мащаб, нивата от правилата с пунктир, хистограмата — със стълбчета. */
+private fun DrawScope.drawPanel(data: ChartData, panel: ChartPanel, count: Float, end: Float, measurer: TextMeasurer, grid: Color) {
+    val n = data.bars.size
+    val axisW = 62.dp.toPx(); val top = 16.dp.toPx(); val bottom = 4.dp.toPx()
+    val plotW = size.width - axisW; val plotH = size.height - top - bottom
+    if (plotW <= 0 || plotH <= 0) return
+    drawLine(grid, Offset(0f, 0f), Offset(size.width, 0f), 1f)
+    val left = end - count
+    val i0 = max(0, floor(left).toInt()); val i1 = min(n - 1, ceil(end).toInt())
+    val small = TextStyle(color = Muted, fontSize = 10.sp)
+    if (i0 > i1) return
+    var lo = Double.MAX_VALUE; var hi = -Double.MAX_VALUE
+    for (line in panel.lines) for (i in i0..i1) line.values.getOrNull(i)?.let { lo = min(lo, it); hi = max(hi, it) }
+    if (lo > hi) { drawText(measurer.measure(panel.label + " · няма стойности тук", small), topLeft = Offset(4.dp.toPx(), 2.dp.toPx())); return }
+    for (lv in panel.levels) { lo = min(lo, lv); hi = max(hi, lv) }
+    if (panel.lines.any { it.bars }) { lo = min(lo, 0.0); hi = max(hi, 0.0) }
+    if (hi - lo < 1e-12) { hi += 1.0; lo -= 1.0 }
+    val pad = (hi - lo) * 0.08
+    lo -= pad; hi += pad
+    val bw = plotW / count
+    fun x(i: Int) = (i - left + 0.5f) * bw
+    fun y(v: Double) = top + ((hi - v) / (hi - lo) * plotH).toFloat()
+    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+    // Нивата от правилата (30/70 за RSI…); ако няма — две линии от мрежата.
+    val marks = panel.levels.ifEmpty { val st = niceStep(hi - lo) * 2; var v = ceil(lo / st) * st; buildList { while (v <= hi) { add(v); v += st } } }
+    for (lv in marks) {
+        val yy = y(lv)
+        drawLine(grid.copy(alpha = if (panel.levels.isEmpty()) 0.3f else 0.9f), Offset(0f, yy), Offset(plotW, yy), 1f, pathEffect = if (panel.levels.isEmpty()) null else dash)
+        val t = measurer.measure(oscText(lv), small)
+        drawText(t, topLeft = Offset(plotW + 4.dp.toPx(), (yy - t.size.height / 2f).coerceIn(0f, size.height - t.size.height)))
+    }
+    clipRect(0f, top - 2.dp.toPx(), plotW, size.height) {
+        panel.lines.forEachIndexed { k, line ->
+            if (line.bars) {
+                val zero = y(0.0)
+                for (i in i0..i1) {
+                    val v = line.values.getOrNull(i) ?: continue
+                    val yy = y(v)
+                    drawRect((if (v >= 0) Buy else Sell).copy(alpha = 0.55f), Offset(x(i) - bw * 0.33f, min(yy, zero)), Size(max(1f, bw * 0.66f), max(1f, kotlin.math.abs(zero - yy))))
+                }
+            } else {
+                val path = Path()
+                var down = false
+                for (i in max(0, i0 - 1)..min(n - 1, i1 + 1)) {
+                    val v = line.values.getOrNull(i)
+                    if (v == null) { down = false; continue }
+                    if (!down) { path.moveTo(x(i), y(v)); down = true } else path.lineTo(x(i), y(v))
+                }
+                drawPath(path, LINE_COLORS[k % LINE_COLORS.size], style = Stroke(1.4.dp.toPx()))
+            }
+        }
+    }
+    // Името и стойностите при последната видима свещ.
+    val last = min(n - 1, floor(end).toInt().coerceAtLeast(i0))
+    val values = panel.lines.mapNotNull { l -> l.values.getOrNull(last)?.let { oscText(it) } }
+    drawText(measurer.measure(panel.label + if (values.isEmpty()) "" else "  " + values.joinToString("  "), small), topLeft = Offset(4.dp.toPx(), 2.dp.toPx()))
+}
+
 private fun DrawScope.drawTrade(data: ChartData, t: ChartTrade, current: Boolean, x: (Int) -> Float, y: (Double) -> Float, measurer: TextMeasurer, labels: Boolean) {
     val ft = t.fillTime ?: return
     val fp = t.fillPrice ?: return
@@ -316,6 +388,19 @@ private fun Legend(data: ChartData, s: Signal, modifier: Modifier) {
                 }
             }
         }
+        if (data.panels.isNotEmpty()) {
+            Text("Под графиката", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            for (p in data.panels) {
+                Text(p.label + if (p.levels.isNotEmpty()) " · нива " + p.levels.joinToString(", ") { num(it, if (it % 1.0 == 0.0) 0 else 2) } else "", fontSize = 13.sp)
+                p.lines.forEachIndexed { k, l ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp)) {
+                        Box(Modifier.size(10.dp).background(if (l.bars) Buy.copy(alpha = 0.55f) else LINE_COLORS[k % LINE_COLORS.size], CircleShape))
+                        Spacer(Modifier.width(8.dp))
+                        Text(l.label + if (l.bars) " (стълбчета: зелено над 0, червено под 0)" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
         if (data.coded) Hint("Тази стратегия няма линии върху цената (работи с нива и свещи) — правилата ѝ са в описанието на сигнала.", Muted)
         if (data.hidden.isNotEmpty()) Hint("Не се рисуват върху цената (друг мащаб): " + data.hidden.joinToString(", "), Muted)
         val (cnt, wins, sum) = data.summary()
@@ -330,7 +415,8 @@ private fun Legend(data: ChartData, s: Signal, modifier: Modifier) {
             }
         }
         Hint("▲ / ▼ — вход за покупка / продажба (с бяла рамка — този сигнал). Пунктирът води до изхода, до него е резултатът в R. " +
-            "Пунктирните хоризонтални линии са входът, стопът и целите на сигнала; сивата — текущата цена.", Muted)
+            "Пунктирните хоризонтални линии са входът, стопът и целите на сигнала; сивата — текущата цена." +
+            if (data.panels.isNotEmpty()) " Осцилаторът отдолу се мести и приближава заедно със свещите." else "", Muted)
         Hint("Минали сделки от симулацията на стратегията със спред и разходи (като в теста) — не са твои реални сделки и не гарантират следващите.", Muted)
         Hint("Плъзни с пръст за назад/напред, разтвори с два пръста за приближаване, двоен тап — най-новите свещи. Часовете са по София.", Muted)
     }

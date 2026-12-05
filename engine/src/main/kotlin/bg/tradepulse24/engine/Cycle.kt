@@ -56,6 +56,7 @@ class AppFiles(val root: File) {
     val chat = File(root, "chat.json")
     val settings = File(root, "settings.json")
     val update = File(root, "update.json")
+    val trades = File(root, "trades.json")
     val store = PriceStore(root)
 
     init { root.mkdirs() }
@@ -70,6 +71,8 @@ class AppFiles(val root: File) {
     fun saveUpdate(state: UpdateState) = writeAtomic(update, JSON.encodeToString(UpdateState.serializer(), state))
     fun chat(): List<ChatMessage> = runCatching { JSON.decodeFromString(ListSerializer(ChatMessage.serializer()), chat.readText()) }.getOrDefault(emptyList())
     fun saveChat(list: List<ChatMessage>) = writeAtomic(chat, JSON.encodeToString(ListSerializer(ChatMessage.serializer()), list.takeLast(40)))
+    fun trades(): TradeBook = MyTrades.load(trades)
+    fun saveTrades(book: TradeBook) = MyTrades.save(trades, book)
 }
 
 /**
@@ -87,7 +90,7 @@ class Cycle(
     companion object { val LOCK = Mutex() }
 
     private val settings = files.settings()
-    private val ai by lazy { AiClient(http, mapOf(AiClient.GROQ to keys.groq, AiClient.GEMINI to keys.gemini), files.ai, settings.aiOrder, mapOf(AiClient.GROQ to settings.groqModel, AiClient.GEMINI to settings.geminiModel)) }
+    private val ai by lazy { aiClient(http, keys, files, settings) }
 
     suspend fun run(now: Long, force: Boolean = false): CycleReport = LOCK.withLock { withContext(Dispatchers.IO) { runLocked(now, force) } }
 
@@ -141,6 +144,14 @@ class Cycle(
             writeAtomic(files.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now)))
         }
 
+        // 2а. Моите сделки: стоп, цели, изход или нов стоп на стратегията.
+        val book = files.trades()
+        if (book.open.isNotEmpty()) {
+            val (checked, alerts) = MyTrades.check(book, files.store.state().quotes, files.run()?.signals.orEmpty(), now, settings.voiceOn && settings.speakSignals)
+            if (checked != book) files.saveTrades(checked)
+            alerts.forEach { announce(it) }
+        }
+
         // 3. Календар (ForexFactory, веднъж на час). Безплатният календар няма резултати — те идват от заглавията (стъпка 5).
         var calendar = files.calendar()
         val calendarDue = now - calendar.attempt >= 3600 || (force && now - calendar.attempt >= 300)
@@ -148,8 +159,16 @@ class Cycle(
             calendar = try {
                 val response = http.get(Calendar.URL, emptyMap(), 20_000)
                 if (response.code != 200) throw IllegalStateException("календарът отговори с ${response.code}")
-                val fresh = Calendar.parse(response.body, now)
-                Calendar.merge(calendar, fresh, now) { titles -> kotlinx.coroutines.runBlocking { engine.use { it.translate(titles) } } }
+                var fresh = Calendar.parse(response.body, now)
+                // Следващата седмица — на 6 часа; ако я няма (404), се пази изтеглената по-рано.
+                var nextAt = calendar.nextAt
+                if (now - calendar.nextAt >= 6 * 3600) {
+                    runCatching { http.get(Calendar.NEXT_URL, emptyMap(), 20_000) }.getOrNull()?.takeIf { it.code == 200 }?.let { r ->
+                        runCatching { Calendar.parse(r.body, now) }.getOrNull()?.let { next -> fresh = (fresh + next).distinctBy { it.id }.sortedBy { it.time } }
+                    }
+                    nextAt = now
+                }
+                Calendar.merge(calendar, fresh, now) { titles -> kotlinx.coroutines.runBlocking { engine.use { it.translate(titles) } } }.copy(nextAt = nextAt)
             } catch (e: Throwable) {
                 errors.add("Календар: " + (e.message ?: e.javaClass.simpleName))
                 calendar.copy(attempt = now, error = e.message)
@@ -166,10 +185,20 @@ class Cycle(
             val status = headlines.status.toMutableMap()
             var merged = headlines.items
             for (feed in settings.feeds.filter { it.enabled }) {
+                // Услугите с ключ: без ключ се пропускат; Alpha Vantage — най-много на 2 часа (25 заявки на ден безплатно).
+                val apiKey = when (feed.id) { Feeds.FINNHUB -> keys.get(DataKeys.FINNHUB); Feeds.ALPHA_VANTAGE -> keys.get(DataKeys.ALPHA_VANTAGE); else -> null }
+                if (feed.kind == "api" && apiKey.isNullOrEmpty()) continue
+                if (feed.id == Feeds.ALPHA_VANTAGE && now - (status[feed.id]?.at ?: 0) < NewsApi.ALPHA_EVERY) continue
+                if (feed.kind != "api" && feed.url.isBlank()) continue
                 try {
-                    val response = http.get(feed.url, mapOf("Accept" to "application/rss+xml, application/atom+xml, application/xml, text/xml"), 20_000)
-                    if (response.code != 200) throw IllegalStateException("отговор ${response.code}")
-                    val list = Rss.parse(response.body, feed, now)
+                    val list = when (feed.id) {
+                        Feeds.FINNHUB -> http.get(NewsApi.FINNHUB_URL, NewsApi.finnhubHeaders(apiKey!!), 20_000).let { r ->
+                            if (r.code != 200) throw IllegalStateException("отговор ${r.code}: ${shortDetail(r.body, 100)}"); NewsApi.finnhub(r.body, feed, now) }
+                        Feeds.ALPHA_VANTAGE -> http.get(NewsApi.alphaUrl(apiKey!!, now), emptyMap(), 20_000).let { r ->
+                            if (r.code != 200) throw IllegalStateException("отговор ${r.code}"); NewsApi.alphaVantage(r.body, feed, now) }
+                        else -> http.get(feed.url, mapOf("Accept" to "application/rss+xml, application/atom+xml, application/xml, text/xml"), 20_000).let { r ->
+                            if (r.code != 200) throw IllegalStateException("отговор ${r.code}"); Rss.parse(r.body, feed, now) }
+                    }
                     merged = Rss.merge(merged, list, now)
                     status[feed.id] = FeedStatus(true, now, list.size)
                 } catch (e: Throwable) {
@@ -181,8 +210,8 @@ class Cycle(
             state = state.copy(rssAt = now)
         }
 
-        // 5. AI превод и важност на заглавията
-        if (keys.hasAi && settings.headlineAi && (now - state.aiHeadlinesAt >= (if (hot) 240 else 1200) || force)) {
+        // 5. AI превод и важност на заглавията (само безплатните доставчици — много заглавия)
+        if (keys.hasFreeAi && settings.headlineAi && (now - state.aiHeadlinesAt >= (if (hot) 240 else 1200) || force)) {
             val todo = headlines.items.filter { it.titleBg == null && it.time >= now - 12 * 3600 }.take(20)
             if (todo.isNotEmpty()) {
                 try {
@@ -198,9 +227,11 @@ class Cycle(
             }
             state = state.copy(aiHeadlinesAt = now)
         }
-        // Резултати от заглавията → календара.
-        val (withResults, filled) = Calendar.applyReleases(calendar, headlines.items, now)
-        if (filled.isNotEmpty()) { calendar = withResults; Calendar.save(files.calendar, calendar) }
+        // Резултати → календара: официални статистики, услуги с ключ, заглавия и AI — по реда от Настройки.
+        val order = settings.results()
+        val (withResults, _) = Calendar.applyReleases(calendar, headlines.items, now, order, settings.feedKinds())
+        if (withResults != calendar) { calendar = withResults; Calendar.save(files.calendar, calendar) }
+        calendar = apiResults(calendar, order, now, force, errors)
         // AI обяснение на важните новини (ако е включено): до 2 на цикъл, за да пази безплатния лимит.
         if (keys.hasAi && settings.aiExplain) {
             var changed = false
@@ -254,6 +285,39 @@ class Cycle(
 
     private fun currentSignals(): List<Signal> = files.run()?.signals.orEmpty().filter { it.current }
 
+    /**
+     * JBlanked и FMP (ако има ключ и източникът е включен): питат се само когато има излязла новина без резултат
+     * или с по-несигурен източник от последните 3 часа — най-често на 5 минути.
+     */
+    private fun apiResults(state: CalendarState, order: List<String>, now: Long, force: Boolean, errors: MutableList<String>): CalendarState {
+        if (Results.API !in order) return state
+        val jb = keys.get(DataKeys.JBLANKED); val fmp = keys.get(DataKeys.FMP)
+        if (jb.isEmpty() && fmp.isEmpty()) return state
+        val better = order.indexOf(Results.API)
+        val waiting = state.events.any { e ->
+            e.time in (now - 3 * 3600)..now && e.currency in Instruments.CURRENCIES && e.impact != "holiday" && (e.impact == "high" || e.impact == "medium") &&
+                (!e.released || (e.via != Results.CALENDAR && e.via != null && order.indexOf(e.via) > better))
+        }
+        if (!waiting || (now - state.resultsAt < 300 && !force)) return state
+        val candidates = ArrayList<ResultCandidate>()
+        val problems = ArrayList<String>()
+        if (jb.isNotEmpty()) runCatching {
+            val r = http.get(Results.jblankedUrl(), Results.jblankedHeaders(jb), 20_000)
+            if (r.code != 200) throw IllegalStateException("отговор ${r.code}: ${shortDetail(r.body, 100)}")
+            candidates.addAll(Results.jblanked(r.body))
+        }.onFailure { problems.add("JBlanked: " + (it.message ?: it.javaClass.simpleName)) }
+        if (fmp.isNotEmpty()) runCatching {
+            val r = http.get(Results.fmpUrl(fmp, now), emptyMap(), 20_000)
+            if (r.code != 200) throw IllegalStateException("отговор ${r.code}: ${shortDetail(r.body, 100)}")
+            candidates.addAll(Results.fmp(r.body))
+        }.onFailure { problems.add("FMP: " + (it.message ?: it.javaClass.simpleName)) }
+        val (next, _) = Calendar.applyResults(state, candidates, now, order)
+        val out = next.copy(resultsAt = now, resultsError = problems.joinToString(" · ").ifEmpty { null })
+        errors.addAll(problems.map { "Резултати: $it" })
+        Calendar.save(files.calendar, out)
+        return out
+    }
+
     /** Обзорът може да се поиска и с бутон. */
     fun brief(now: Long): Brief {
         val context = AiContext.build(now, files.run(), files.calendar(), files.headlines(), files.store.state().quotes)
@@ -271,7 +335,7 @@ class Cycle(
 /** Въпроси към AI с контекст от приложението. Историята на разговора остава само в телефона. */
 class Assistant(private val files: AppFiles, http: Http, keys: Keys) {
     private val settings = files.settings()
-    private val ai = AiClient(http, mapOf(AiClient.GROQ to keys.groq, AiClient.GEMINI to keys.gemini), files.ai, settings.aiOrder, mapOf(AiClient.GROQ to settings.groqModel, AiClient.GEMINI to settings.geminiModel))
+    private val ai = aiClient(http, keys, files, settings)
 
     companion object {
         /** Без markdown за гласа и за простия екран. */
@@ -303,6 +367,9 @@ class Assistant(private val files: AppFiles, http: Http, keys: Keys) {
     }
 
     fun check(provider: String, now: Long): String = ai.check(provider, now)
+
+    /** Платени заявки днес — за брояча в Настройки. */
+    fun paidToday(now: Long): Int = ai.paidToday(now)
 }
 
 /** Съобщенията за сигналите: събитията се групират по инструмент; към входовете се добавя „може ли още“ и лотът. */

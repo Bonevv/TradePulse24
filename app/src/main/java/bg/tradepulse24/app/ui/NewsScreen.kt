@@ -41,7 +41,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextAlign
+import bg.tradepulse24.engine.AiClient
 import bg.tradepulse24.engine.Calendar
+import bg.tradepulse24.engine.CalendarNav
+import bg.tradepulse24.engine.Results
 import bg.tradepulse24.engine.CalendarEvent
 import bg.tradepulse24.engine.Headline
 import bg.tradepulse24.engine.Impact
@@ -70,46 +77,114 @@ fun NewsScreen(state: UiState, vm: MainViewModel, initialTab: Int = 0) {
     }
 }
 
+/** Има ли ключ за какъвто и да е AI (за „Обясни с AI“) и за безплатния (за заглавията). */
+fun UiState.hasAi(): Boolean = AiClient.ALL.any { keys[it] == true }
+fun UiState.hasFreeAi(): Boolean = AiClient.FREE.any { keys[it] == true }
+
+/**
+ * Календарът като в обичайните икономически календари: „Следващи“, „Ден“ и „Седмица“ с ◀ ▶ и „Днес“,
+ * филтър по важност и по валута („Моите“ = валутите на следените инструменти).
+ */
 @Composable
 private fun CalendarTab(state: UiState, vm: MainViewModel) {
     var level by rememberSaveable { mutableIntStateOf(0) }
-    val from = state.now - 18 * 3600
-    val events = state.calendar.events.filter { e ->
-        e.time >= from && e.currency in Instruments.CURRENCIES && when (level) { 0 -> e.impact == "high"; 1 -> e.impact == "high" || e.impact == "medium"; else -> true }
-    }
+    var modeName by rememberSaveable { mutableStateOf(CalendarNav.Mode.NEXT.name) }
+    var offset by rememberSaveable { mutableIntStateOf(0) }
+    /** "" — всички валути, "mine" — моите, иначе валутите, разделени със запетая. */
+    var curs by rememberSaveable { mutableStateOf("") }
+    val mode = CalendarNav.Mode.valueOf(modeName)
+    val mine = state.selection.mapNotNull { Instruments.get(it.substringAfter('|')) }.flatMap { it.currencies }.filter { it in Instruments.CURRENCIES }.toSet()
+    val chosen: Set<String>? = when (curs) { "" -> null; "mine" -> mine; else -> curs.split(',').toSet() }
+    val events = CalendarNav.filter(state.calendar.events, mode, state.now, offset, level, chosen)
+    val range = CalendarNav.range(mode, state.now, offset)
     LazyVerticalGrid(GridCells.Adaptive(380.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         fullLine("filter") {
             Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for ((m, t) in listOf(CalendarNav.Mode.NEXT to "Следващи", CalendarNav.Mode.DAY to "Ден", CalendarNav.Mode.WEEK to "Седмица"))
+                        FilterChip(selected = mode == m, onClick = { modeName = m.name; offset = 0 }, label = { Text(t) })
+                    if (mode != CalendarNav.Mode.NEXT && offset != 0) TextButton(onClick = { offset = 0 }) { Text("↩ Днес") }
+                }
+                if (mode != CalendarNav.Mode.NEXT) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { offset-- }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("◀") }
+                    Text(CalendarNav.label(mode, state.now, offset), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).padding(horizontal = 6.dp))
+                    OutlinedButton(onClick = { offset++ }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("▶") }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Важни", "Средни и важни", "Всички").forEachIndexed { i, t -> FilterChip(selected = level == i, onClick = { level = i }, label = { Text(t) }) }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = curs == "", onClick = { curs = "" }, label = { Text("Всички валути") })
+                    if (mine.isNotEmpty()) FilterChip(selected = curs == "mine", onClick = { curs = "mine" }, label = { Text("Моите") })
+                    for (c in Instruments.CURRENCIES) {
+                        val on = chosen != null && curs != "mine" && c in chosen
+                        FilterChip(selected = on, onClick = {
+                            val set = if (curs == "" || curs == "mine") emptySet() else curs.split(',').toSet()
+                            curs = (if (on) set - c else set + c).sorted().joinToString(",")
+                        }, label = { Text(c) })
+                    }
                 }
                 val updated = state.calendar.updated
                 Hint(if (updated > 0) "Календар ForexFactory · обновен ${MarketTime.label(updated, state.now)} · часовете са по София" else "Календарът още не е изтеглен. Натисни „Обнови“.")
                 state.calendar.error?.let { Hint("⚠ $it", Warn) }
+                if (mode != CalendarNav.Mode.NEXT) CalendarNav.coverage(state.calendar.events)?.let { (first, last) ->
+                    when {
+                        range.first > last -> Hint("Календарът стига до ${CalendarNav.shortDay(last)}. ForexFactory дава безплатно само тази и следващата седмица.", Warn)
+                        range.last < first -> Hint("Пазят се събитията от последните ${Calendar.KEEP_DAYS} дни — по-назад няма.", Warn)
+                    }
+                }
+                if (events.isNotEmpty()) Hint("${events.size} събития · с резултат ${events.count { it.actual != null }}")
             }
         }
-        // Първо предстоящите (от най-близката), после излезлите — най-новите горе и ясно отбелязани като минали.
-        val upcoming = events.filter { it.time > state.now }.sortedBy { it.time }
-        val past = events.filter { it.time <= state.now }.sortedByDescending { it.time }
-        fun dayLabel(t: Long) = when (MarketTime.dayKey(t)) {
-            MarketTime.dayKey(state.now) -> "Днес"; MarketTime.dayKey(state.now + 86400) -> "Утре"; MarketTime.dayKey(state.now - 86400) -> "Вчера"
-            else -> MarketTime.sofia(t).let { "%02d.%02d".format(it.dayOfMonth, it.monthValue) }
-        }
-        fullLine("h-up") { SectionTitle(if (upcoming.isEmpty()) "Предстоящи · няма" else "Предстоящи") }
-        var lastDay = ""
-        for (e in upcoming) {
-            val day = MarketTime.dayKey(e.time)
-            if (day != lastDay) {
-                lastDay = day
-                fullLine("d-$day") { Text(dayLabel(e.time), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (mode == CalendarNav.Mode.NEXT) {
+            // Първо предстоящите (от най-близката), после излезлите — най-новите горе и ясно отбелязани като минали.
+            val upcoming = events.filter { it.time > state.now }
+            val past = events.filter { it.time <= state.now }.sortedByDescending { it.time }
+            fullLine("h-up") { SectionTitle(if (upcoming.isEmpty()) "Предстоящи · няма" else "Предстоящи") }
+            var lastDay = ""
+            for (e in upcoming) {
+                val day = MarketTime.dayKey(e.time)
+                if (day != lastDay) {
+                    lastDay = day
+                    fullLine("d-$day") { DayHeader(CalendarNav.dayTitle(e.time, state.now)) }
+                }
+                item(key = e.id) { EventCard(e, state, vm) }
             }
-            item(key = e.id) { EventCard(e, state, vm) }
+            if (past.isNotEmpty()) {
+                fullLine("h-past") { SectionTitle("Вече излезли · последните 18 часа") }
+                items(past, key = { "p-" + it.id }) { EventCard(it, state, vm) }
+            }
+        } else {
+            // Ден или седмица: по часа, с ден за заглавие и линия „сега“.
+            var lastDay = ""
+            var nowShown = state.now !in range
+            for (e in events) {
+                val day = MarketTime.dayKey(e.time)
+                if (day != lastDay) {
+                    lastDay = day
+                    fullLine("d-$day") { DayHeader(CalendarNav.dayTitle(e.time, state.now)) }
+                }
+                if (!nowShown && e.time > state.now) {
+                    nowShown = true
+                    fullLine("now") { NowLine(state.now) }
+                }
+                item(key = e.id) { EventCard(e, state, vm) }
+            }
+            if (!nowShown && events.isNotEmpty()) fullLine("now") { NowLine(state.now) }
         }
-        if (past.isNotEmpty()) {
-            fullLine("h-past") { SectionTitle("Вече излезли · последните 18 часа") }
-            items(past, key = { "p-" + it.id }) { EventCard(it, state, vm) }
-        }
-        if (events.isEmpty()) fullLine("empty") { Panel { Hint("Няма събития с избраната важност за следващите дни.") } }
+        if (events.isEmpty()) fullLine("empty") { Panel { Hint(if (mode == CalendarNav.Mode.NEXT) "Няма събития с избраната важност и валути за следващите дни." else "Няма събития с избраната важност и валути в този период.") } }
+    }
+}
+
+@Composable
+private fun DayHeader(text: String) =
+    Text(text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+
+@Composable
+private fun NowLine(now: Long) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text("сега · " + MarketTime.sofia(now).let { "%02d:%02d".format(it.hour, it.minute) }, color = Warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        HorizontalDivider(Modifier.weight(1f).padding(start = 8.dp), color = Warn)
     }
 }
 
@@ -154,9 +229,10 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
             Stat("Резултат", e.actual ?: if (!waiting) "—" else if (state.now - e.time < 45 * 60) "чака се" else "няма данни",
                 when { surprise?.good == true -> Buy; surprise?.good == false -> Sell; waiting -> Muted; else -> MaterialTheme.colorScheme.onSurface }, width = 130.dp)
         }
-        e.source?.let { Hint("Резултатът е от заглавие на $it", Muted) }
+        if (e.actual != null) Results.label(e)?.let { Hint("Резултатът е от: $it", Muted) }
         if (e.actual == null && e.time <= state.now && state.now - e.time >= 45 * 60 && e.impact != "holiday")
-            Hint("Безплатният календар не дава резултати. Търси се в новинарските заглавия — за тази новина не излезе такова.", Muted)
+            Hint("Безплатният календар не дава резултати. Търси се в: " + state.settings.results().joinToString { Results.NAMES[it].orEmpty().lowercase() } +
+                " — засега няма. Редът е в Настройки → Резултати от календара.", Muted)
         surprise?.let { Hint(it.text + (it.z?.let { z -> " (z ${num(z, 1)})" } ?: ""), when (it.good) { true -> Buy; false -> Sell; null -> Muted }) }
         ImpactBlock(e, state, open)
         if (open) {
@@ -164,11 +240,11 @@ private fun EventCard(e: CalendarEvent, state: UiState, vm: MainViewModel) {
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { vm.readEvent(e) }) { Text("🔊 Прочети") }
                 if (state.explaining == e.id) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
-                else if (state.keys["groq"] == true || state.keys["gemini"] == true) OutlinedButton(onClick = { vm.explain(e) }) {
+                else if (state.hasAi()) OutlinedButton(onClick = { vm.explain(e) }) {
                     Text(if ((if (e.released || e.time <= state.now) e.aiAfter else e.aiBefore) == null) "✨ Обясни с AI" else "✨ Обясни пак")
                 }
             }
-            if (state.keys["groq"] != true && state.keys["gemini"] != true) Hint("За обяснение с AI добави ключ за Groq или Gemini в Настройки.", Muted)
+            if (!state.hasAi()) Hint("За обяснение с AI добави AI ключ в Настройки (Groq или Gemini са безплатни).", Muted)
         }
     }
 }
@@ -222,7 +298,7 @@ private fun HeadlinesTab(state: UiState) {
                 val failed = state.headlines.status.filterValues { !it.ok }
                 Hint("Източници: " + state.settings.feeds.filter { it.enabled }.joinToString { it.name } + (if (state.headlines.updated > 0) " · ${MarketTime.label(state.headlines.updated, state.now)}" else ""))
                 if (failed.isNotEmpty()) Hint("Не отговориха: " + failed.keys.joinToString { id -> state.settings.feeds.firstOrNull { it.id == id }?.name ?: id }, Warn)
-                if (state.keys["groq"] != true && state.keys["gemini"] != true) Hint("Добави AI ключ, за да се превеждат заглавията и да се оценява важността им.", Warn)
+                if (!state.hasFreeAi()) Hint("Добави ключ за Groq или Gemini (безплатни), за да се превеждат заглавията и да се оценява важността им.", Warn)
             }
         }
         items(items, key = { it.id }) { h -> HeadlineCard(h, state.now) { if (h.link.isNotBlank()) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(h.link))) } } }

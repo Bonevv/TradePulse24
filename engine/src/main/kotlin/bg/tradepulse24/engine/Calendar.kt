@@ -23,11 +23,13 @@ data class CalendarEvent(
     val actual: String? = null,
     val titleBg: String = "",
     val explain: String = "",
-    /** Откъде е резултатът: безплатният календар не го подава, затова се взима от новинарските заглавия. */
+    /** Откъде е резултатът (име): безплатният календар обикновено не го подава, затова се търси в други източници. */
     val source: String? = null,
     /** Обяснение от AI преди и след новината (само ако е включено в настройките или е поискано с бутона). */
     val aiBefore: String? = null,
     val aiAfter: String? = null,
+    /** Вид на източника на резултата: calendar, official, api, headlines, ai (виж Results). */
+    val via: String? = null,
 ) {
     val high: Boolean get() = impact == "high"
     val released: Boolean get() = !actual.isNullOrBlank()
@@ -45,11 +47,17 @@ data class CalendarState(
     val error: String? = null,
     /** История на изненадите по "валута|заглавие" за z-оценката. Пази се постоянно. */
     val history: Map<String, List<Double>> = emptyMap(),
+    /** Кога е изтеглена следващата седмица и кога са питани услугите за резултати. */
+    val nextAt: Long = 0,
+    val resultsAt: Long = 0,
+    val resultsError: String? = null,
 )
 
 object Calendar {
     const val URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-    private const val KEEP_DAYS = 45L
+    /** Следващата седмица — понякога липсва (404); тогава се пази последно изтеглената. */
+    const val NEXT_URL = "https://nfs.faireconomy.media/ff_calendar_nextweek.json"
+    const val KEEP_DAYS = 60L
     private val IMPACT = mapOf("High" to "high", "Medium" to "medium", "Low" to "low", "Holiday" to "holiday")
 
     fun id(title: String, currency: String, time: Long): String {
@@ -67,14 +75,19 @@ object Calendar {
             val title = s("title"); val cur = s("country").uppercase()
             if (title.isEmpty()) return@mapNotNull null
             val actual = s("actual").takeIf { it.isNotEmpty() && t <= now }
-            CalendarEvent(id(title, cur, t), t, cur, title, IMPACT[s("impact")] ?: "low", s("forecast"), s("previous"), actual)
+            CalendarEvent(id(title, cur, t), t, cur, title, IMPACT[s("impact")] ?: "low", s("forecast"), s("previous"), actual,
+                source = actual?.let { "ForexFactory" }, via = actual?.let { Results.CALENDAR })
         }.sortedBy { it.time }
     }
 
-    /** Новото заменя старото; събития извън фийда се пазят до 45 дни назад. Историята на изненадите расте постоянно. */
+    /**
+     * Новото заменя старото. Събития преди и след изтегления период се пазят (архив до 60 дни назад и изтеглената по-рано следваща седмица);
+     * в изтегления период — само това, което е в календара (отменените изчезват). Историята на изненадите расте постоянно.
+     */
     fun merge(state: CalendarState, fresh: List<CalendarEvent>, now: Long, translate: (List<String>) -> List<Pair<String, String>>): CalendarState {
         val old = state.events.associateBy { it.id }
         val firstNew = fresh.minOfOrNull { it.time } ?: now
+        val lastNew = fresh.maxOfOrNull { it.time } ?: now
         val out = LinkedHashMap<String, CalendarEvent>()
         val missing = fresh.filter { e -> old[e.id]?.titleBg.isNullOrEmpty() }.map { it.title }.distinct()
         val bg = if (missing.isEmpty()) emptyMap() else missing.zip(runCatching { translate(missing) }.getOrDefault(emptyList())).toMap()
@@ -82,7 +95,8 @@ object Calendar {
         for (e in fresh) {
             val before = old[e.id]
             val (titleBg, explain) = bg[e.title] ?: ((before?.titleBg ?: "") to (before?.explain ?: ""))
-            val merged = e.copy(titleBg = titleBg, explain = explain, actual = e.actual ?: before?.actual, source = if (e.actual != null) null else before?.source,
+            val merged = e.copy(titleBg = titleBg, explain = explain, actual = e.actual ?: before?.actual,
+                source = if (e.actual != null) e.source else before?.source, via = if (e.actual != null) e.via else before?.via,
                 aiBefore = before?.aiBefore, aiAfter = before?.aiAfter)
             if (merged.released && before?.released != true) {
                 val d = diff(merged)
@@ -93,7 +107,7 @@ object Calendar {
             }
             out[e.id] = merged
         }
-        for (e in state.events) if (!out.containsKey(e.id) && e.time >= now - KEEP_DAYS * 86400 && e.time < firstNew) out[e.id] = e
+        for (e in state.events) if (!out.containsKey(e.id) && e.time >= now - KEEP_DAYS * 86400 && (e.time < firstNew || e.time > lastNew)) out[e.id] = e
         return state.copy(events = out.values.sortedBy { it.time }, updated = now, attempt = now, error = null, history = history)
     }
 
@@ -165,27 +179,70 @@ object Calendar {
     }
 
     /**
-     * Попълва резултатите от заглавията (FXStreet и др. публикуват „… rose to 6.9% vs 6.8% expected“).
-     * Само при същата валута, заглавие до 3 ч. след събитието и ясно съвпадение; при двама еднакво добри кандидати — нищо.
+     * Попълва резултатите от заглавията (FXStreet и др. публикуват „… rose to 6.9% vs 6.8% expected“) и официалните статистики.
+     * kinds — вида на всеки източник (feed id → official/news…); order — включените източници на резултати по ред.
      */
-    fun applyReleases(state: CalendarState, headlines: List<Headline>, now: Long): Pair<CalendarState, List<CalendarEvent>> {
-        val releases = headlines.filter { it.release != null }
-        if (releases.isEmpty()) return state to emptyList()
+    fun applyReleases(state: CalendarState, headlines: List<Headline>, now: Long, order: List<String> = Results.DEFAULT_ORDER, kinds: Map<String, String> = emptyMap()): Pair<CalendarState, List<CalendarEvent>> {
+        val candidates = headlines.flatMap { h ->
+            (listOfNotNull(h.release) + h.extra).map { r ->
+                val kind = when { r.by == "ai" -> Results.AI; kinds[h.feed] == "official" -> Results.OFFICIAL; else -> Results.HEADLINES }
+                ResultCandidate(r.currency, r.indicator, r.actual, r.forecast, h.time, h.source, kind)
+            }
+        }
+        return applyResults(state, candidates, now, order)
+    }
+
+    /** Мястото на резултата в реда. Стар запис без вид: без източник — от календара, с източник — от заглавие. */
+    private fun rank(e: CalendarEvent, order: List<String>): Int = when (e.via) {
+        Results.CALENDAR -> -1
+        null -> if (e.source == null) -1 else order.indexOf(Results.HEADLINES).takeIf { it >= 0 } ?: order.size
+        else -> order.indexOf(e.via).takeIf { it >= 0 } ?: order.size
+    }
+
+    /**
+     * Съпоставя кандидатите със събитията: същата валута, ясно съвпадение на показателя и време.
+     * Заглавие — до 3 ч. след събитието; услуга с точен час — ±10 мин; без надежден час — само в последните 12 ч. и по-строго съвпадение.
+     * По-горен в реда източник заменя по-долния; при двама еднакво добри кандидати с различни числа — нищо. Числото се проверява за правдоподобност.
+     */
+    fun applyResults(state: CalendarState, candidates: List<ResultCandidate>, now: Long, order: List<String> = Results.DEFAULT_ORDER): Pair<CalendarState, List<CalendarEvent>> {
+        val usable = candidates.filter { it.kind in order }
+        if (usable.isEmpty()) return state to emptyList()
         val history = state.history.toMutableMap()
         val filled = ArrayList<CalendarEvent>()
         val events = state.events.map { e ->
-            if (e.released || e.time > now || now - e.time > 12 * 3600 || e.impact == "holiday") return@map e
-            val scored = releases.filter { h -> h.release!!.currency == e.currency && h.time >= e.time - 120 && h.time <= e.time + 3 * 3600 }
-                .map { h -> h to similarity(e.title, h.release!!.indicator) }.filter { it.second >= 0.5 }.sortedByDescending { it.second }
+            if (e.time > now || now - e.time > 12 * 3600 || e.impact == "holiday") return@map e
+            val current = if (e.released) rank(e, order) else Int.MAX_VALUE
+            val scored = usable.filter { c ->
+                c.currency == e.currency && order.indexOf(c.kind) < current && when {
+                    c.kind == Results.API && c.time != null -> abs(c.time - e.time) <= 600
+                    c.time == null -> true
+                    else -> c.time >= e.time - 120 && c.time <= e.time + 3 * 3600
+                }
+            }.map { c -> c to similarity(e.title, c.indicator) }
+                .filter { (c, score) -> score >= (if (c.time == null) 0.75 else 0.5) }
+                .sortedWith(compareBy({ order.indexOf(it.first.kind) }, { -it.second }))
             val best = scored.firstOrNull() ?: return@map e
-            // Други събития по-добре ли пасват на същото заглавие? Тогава то не е за това събитие.
-            val rival = state.events.any { o -> o.id != e.id && o.currency == e.currency && kotlin.math.abs(o.time - e.time) <= 3600 && similarity(o.title, best.first.release!!.indicator) > best.second }
+            val (cand, score) = best
+            // Други събития по-добре ли пасват на същия показател? Тогава той не е за това събитие.
+            val rival = state.events.any { o -> o.id != e.id && o.currency == e.currency && abs(o.time - e.time) <= (if (cand.time == null) 12 * 3600 else 3600) && similarity(o.title, cand.indicator) > score }
             if (rival) return@map e
-            val sameScore = scored.drop(1).any { it.second == best.second && it.first.release!!.actual != best.first.release!!.actual }
-            if (sameScore) return@map e
-            val out = e.copy(actual = best.first.release!!.actual, source = best.first.source)
-            diff(out)?.let { d -> val k = e.currency + "|" + e.title; history[k] = ((history[k] ?: emptyList()) + d).takeLast(36) }
-            filled.add(out)
+            val actual = Results.like(cand.actual, e.forecast.ifBlank { e.previous })
+            val conflict = scored.drop(1).any { it.first.kind == cand.kind && it.second == score && Results.like(it.first.actual, e.forecast.ifBlank { e.previous }) != actual }
+            if (conflict || !Results.plausible(actual, e)) return@map e
+            // Услуга без точен час: прогнозата ѝ трябва да съвпада с тази в календара, ако я има.
+            if (cand.time == null && cand.forecast != null && e.forecast.isNotBlank()) {
+                val a = number(Results.like(cand.forecast, e.forecast)); val b = number(e.forecast)
+                if (a != null && b != null && abs(a - b) > 1e-9 + abs(b) * 0.01) return@map e
+            }
+            val out = e.copy(actual = actual, source = cand.source, via = cand.kind)
+            val k = e.currency + "|" + e.title
+            val d = diff(out)
+            if (d != null) {
+                val list = history[k].orEmpty()
+                val old = if (e.released) diff(e) else null
+                history[k] = (if (old != null && list.lastOrNull() == old) list.dropLast(1) else list).plus(d).takeLast(36)
+            }
+            if (!e.released) filled.add(out)
             out
         }
         return state.copy(events = events, history = history) to filled
