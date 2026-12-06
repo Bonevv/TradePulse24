@@ -50,7 +50,9 @@ data class Headline(
 )
 
 @Serializable
-data class FeedStatus(val ok: Boolean, val at: Long, val count: Int = 0, val error: String? = null)
+data class FeedStatus(val ok: Boolean, val at: Long, val count: Int = 0, val error: String? = null,
+    /** Пауза след „твърде много заявки“ (429): до този момент източникът не се пита. */
+    val until: Long = 0)
 
 @Serializable
 data class HeadlineState(val items: List<Headline> = emptyList(), val updated: Long = 0, val status: Map<String, FeedStatus> = emptyMap())
@@ -68,8 +70,9 @@ object Feeds {
         Feed("fxstreet", "FXStreet", "https://www.fxstreet.com/rss/news"),
         Feed("investinglive_cb", "investingLive: централни банки", "https://investinglive.com/feed/centralbank"),
         Feed("investinglive", "investingLive (бивш ForexLive): всички", "https://investinglive.com/feed", false, checked = false),
-        Feed("google", "Google News: Forex", "https://news.google.com/rss/search?q=forex+OR+%22central+bank%22+OR+%22dollar%22+when:1d&hl=en-US&gl=US&ceid=US:en"),
-        Feed("gold", "Google News: злато", "https://news.google.com/rss/search?q=gold+price+when:1d&hl=en-US&gl=US&ceid=US:en", false, listOf("XAU")),
+        // Едно търсене за валутите и златото: Google ограничава неофициалния си RSS (429), затова се пита рядко.
+        Feed("google", "Google News: Forex и злато", "https://news.google.com/rss/search?q=forex+OR+%22central+bank%22+OR+%22dollar%22+OR+%22gold+price%22+when:1d&hl=en-US&gl=US&ceid=US:en"),
+        Feed("gold", "Google News: само злато (вече влиза в горното)", "https://news.google.com/rss/search?q=gold+price+when:1d&hl=en-US&gl=US&ceid=US:en", false, listOf("XAU")),
         Feed("fed", "Федерален резерв (САЩ)", "https://www.federalreserve.gov/feeds/press_all.xml", true, listOf("USD"), "bank"),
         Feed("ecb", "ЕЦБ", "https://www.ecb.europa.eu/rss/press.html", true, listOf("EUR"), "bank"),
         Feed("boe", "Английска централна банка", "https://www.bankofengland.co.uk/rss/news", true, listOf("GBP"), "bank"),
@@ -89,6 +92,11 @@ object Feeds {
         Feed("custom-" + Calendar.id(url.trim(), "feed", 0), name.trim().ifEmpty { url.trim().substringAfter("//").substringBefore("/") }, url.trim(), true, currencies, kind, custom = true, checked = false)
 
     /** Запазените настройки + новите източници от приложението. Смененият от потребителя адрес се пази. */
+    /** Google News: най-често на 30 минути (без проверките на 5 минути около новини) и пауза 2 часа след 429. */
+    const val GOOGLE_EVERY = 1800L
+    const val LIMIT_PAUSE = 2 * 3600L
+    fun google(feed: Feed) = feed.url.contains("news.google.")
+
     fun merge(saved: List<Feed>): List<Feed> =
         DEFAULT.map { d ->
             saved.firstOrNull { it.id == d.id }?.let { u ->

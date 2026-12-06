@@ -40,14 +40,22 @@ data class MyTrade(
     val r: Double? = null,
     /** Изпратените напомняния (sl, tp1, tp2, exit, stop:…), за да не се повтарят. */
     val alerts: List<String> = emptyList(),
+    /** В коя от „Моите сметки“ е сделката (null — без сметка). */
+    val account: String? = null,
+    val accountName: String = "",
+    /** На хартия: само се следи, не влиза в баланса на сметките и в риска. */
+    val paper: Boolean = false,
 ) {
     val open: Boolean get() = status == "open"
 }
 
 @Serializable
 data class TradeBook(val open: List<MyTrade> = emptyList(), val closed: List<MyTrade> = emptyList()) {
-    /** Обобщение на приключилите: брой, печеливши, сума в пари, сума в R. */
-    fun totals(): Totals = Totals(closed.size, closed.count { (it.money ?: it.r ?: 0.0) > 0 }, closed.sumOf { it.money ?: 0.0 }, closed.sumOf { it.r ?: 0.0 })
+    /** Обобщение на приключилите истински сделки: брой, печеливши, сума в пари, сума в R. */
+    fun totals(): Totals = totals(closed.filter { !it.paper })
+    /** Отделно — сделките на хартия. */
+    fun paperTotals(): Totals = totals(closed.filter { it.paper })
+    private fun totals(l: List<MyTrade>) = Totals(l.size, l.count { (it.money ?: it.r ?: 0.0) > 0 }, l.sumOf { it.money ?: 0.0 }, l.sumOf { it.r ?: 0.0 })
 }
 
 data class Totals(val count: Int, val wins: Int, val money: Double, val r: Double)
@@ -65,9 +73,11 @@ object MyTrades {
     fun save(file: File, book: TradeBook) = writeAtomic(file, JSON.encodeToString(TradeBook.serializer(), book))
 
     /** Нова сделка по сигнал. Стопът и целите са предложени от сигнала, но потребителят може да ги промени. */
-    fun open(signal: Signal, dir: Int, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, now: Long, currency: String, note: String = ""): MyTrade =
-        MyTrade(Calendar.id(signal.id, "trade", now), signal.id, signal.strategy, signal.strategyName, signal.pair, signal.pairName.ifEmpty { Instruments.get(signal.pair)?.name ?: signal.pair },
-            signal.tf, signal.tfLabel, dir, entry, lots, stop, tp1, tp2, now, stop?.let { abs(entry - it) }?.takeIf { it > 0 }, signal.stop, currency, note)
+    fun open(signal: Signal, dir: Int, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, now: Long, currency: String, note: String = "",
+             account: PropAccount? = null, paper: Boolean = false): MyTrade =
+        MyTrade(Calendar.id(signal.id, "trade" + (account?.id ?: "") + (if (paper) "paper" else ""), now), signal.id, signal.strategy, signal.strategyName, signal.pair, signal.pairName.ifEmpty { Instruments.get(signal.pair)?.name ?: signal.pair },
+            signal.tf, signal.tfLabel, dir, entry, lots, stop, tp1, tp2, now, stop?.let { abs(entry - it) }?.takeIf { it > 0 }, signal.stop, account?.currency ?: currency, note,
+            account = account?.id, accountName = account?.name.orEmpty(), paper = paper)
 
     /**
      * Активна сделка: входът е цената на изпълнение. Чакаща поръчка (влизаш сам, преди да се изпълни): входът е текущата цена,
@@ -99,7 +109,7 @@ object MyTrades {
         val t = book.open.firstOrNull { it.id == id } ?: return book
         val p = pnl(t, price, quote)
         val done = t.copy(status = "closed", exitPrice = price, closedAt = now, exitReason = reason, money = p.money, r = p.r)
-        return book.copy(open = book.open.filter { it.id != id }, closed = (listOf(done) + book.closed).take(300))
+        return book.copy(open = book.open.filter { it.id != id }, closed = (listOf(done) + book.closed).take(3000))
     }
 
     private fun touched(t: MyTrade, level: Double?, price: Double, profit: Boolean): Boolean {
@@ -113,6 +123,8 @@ object MyTrades {
      */
     fun check(book: TradeBook, quotes: Map<String, Quote>, signals: List<Signal>, now: Long, speak: Boolean): Pair<TradeBook, List<Announcement>> {
         val out = ArrayList<Announcement>()
+        // Един сигнал в няколко сметки: едно напомняне с броя сметки, а не по едно за всяка.
+        val groups = LinkedHashMap<String, Int>()
         val byId = signals.associateBy { it.id }
         val price = { p: String -> quotes[p]?.price }
         val open = book.open.map { t0 ->
@@ -120,7 +132,12 @@ object MyTrades {
             fun alert(key: String, title: String, body: String, speech: String) {
                 if (key in t.alerts) return
                 t = t.copy(alerts = t.alerts + key)
-                out.add(Announcement("trade:${t.id}:$key", "trade", now, title, body, speech, speak, true, t.pair))
+                val group = "${t.signalId}|${t.paper}|$key"
+                val seen = groups[group]
+                if (seen != null) { groups[group] = seen + 1; return }
+                groups[group] = 1
+                val who = if (t.paper) "Сделка на хартия" else "Моята сделка"
+                out.add(Announcement("trade:${t.id}:$key", "trade", now, title.replaceFirst("Моята сделка", who), body, if (t.paper) speech.replaceFirst("Твоята", "Твоята хартиена") else speech, speak, true, t.pair))
             }
             val q = quotes[t.pair]
             val name = t.pairName
@@ -152,6 +169,9 @@ object MyTrades {
             }
             t
         }
-        return book.copy(open = open) to out
+        // Заглавията на групираните: „· 3 сметки“
+        val counts = groups.values.toList()
+        val grouped = out.mapIndexed { i, a -> counts.getOrNull(i)?.takeIf { it > 1 }?.let { a.copy(title = a.title + " · $it сметки") } ?: a }
+        return book.copy(open = open) to grouped
     }
 }

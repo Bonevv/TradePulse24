@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private fun handle(intent: Intent?) {
         when (intent?.getStringExtra(Notifier.EXTRA_TAB)) {
             "signals" -> tab.value = Tab.SIGNALS
+            "accounts" -> tab.value = Tab.ACCOUNTS
             "news" -> tab.value = Tab.NEWS
             "settings" -> tab.value = Tab.SETTINGS
         }

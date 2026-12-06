@@ -28,6 +28,10 @@ import bg.tradepulse24.engine.DataCheck
 import bg.tradepulse24.engine.MyTrade
 import bg.tradepulse24.engine.MyTrades
 import bg.tradepulse24.engine.TradeBook
+import bg.tradepulse24.engine.AccountBook
+import bg.tradepulse24.engine.AiState
+import bg.tradepulse24.engine.Prop
+import bg.tradepulse24.engine.PropAccount
 import bg.tradepulse24.engine.aiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -76,6 +80,10 @@ data class UiState(
     val trades: TradeBook = TradeBook(),
     /** Платени AI заявки днес (за брояча в Настройки). */
     val paidToday: Int = 0,
+    /** Моите сметки (prop и лични). */
+    val accounts: AccountBook = AccountBook(),
+    /** Състоянието на AI доставчиците — за екрана „Състояние“. */
+    val aiState: AiState = AiState(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -100,7 +108,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 brief = files.brief(), settings = settings, prices = files.store.state(),
                 keys = Secrets.ALL.associateWith { app.secrets.get(it).isNotEmpty() },
                 trades = files.trades(),
+                accounts = files.accounts(),
                 paidToday = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).paidToday(nowSeconds()) }.getOrDefault(0),
+                aiState = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).state() }.getOrDefault(AiState()),
                 selection = settings.selection(app.catalog),
                 coverage = Instruments.KEYS.associateWith { runCatching { files.store.bars(it, Bars.M15).lastOrNull()?.get(0)?.toLong() }.getOrNull() },
                 chat = files.chat(),
@@ -348,9 +358,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun quote(pair: String): Double? = _state.value.prices.quotes[pair]?.price
 
     /** „Влязох“: сделката се пази с връзка към сигнала, по който е влязъл потребителят. */
-    fun enterTrade(signal: Signal, dir: Int, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, note: String) {
-        val t = MyTrades.open(signal, dir, entry, lots, stop, tp1, tp2, nowSeconds(), _state.value.settings.accountCurrency, note.trim())
-        trades("Записано в „Моите сделки“ — ще следя стопа и целите.") { MyTrades.add(it, t) }
+    fun enterTrade(signal: Signal, dir: Int, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, note: String) =
+        enterTrades(signal, dir, entry, listOf(null to lots), stop, tp1, tp2, note, paper = false)
+
+    /** „Влязох“ в една или няколко сметки (всяка със свой лот) или на хартия. */
+    fun enterTrades(signal: Signal, dir: Int, entry: Double, entries: List<Pair<PropAccount?, Double>>, stop: Double?, tp1: Double?, tp2: Double?, note: String, paper: Boolean) {
+        val now = nowSeconds()
+        val list = entries.map { (a, lots) -> MyTrades.open(signal, dir, entry, lots, stop, tp1, tp2, now, _state.value.settings.accountCurrency, note.trim(), a, paper) }
+        val done = when {
+            paper -> "Записано на хартия — следя я, без да влиза в сметките."
+            list.size > 1 -> "Записано в ${list.size} сметки — ще следя стопа и целите."
+            else -> "Записано в „Моите сделки“ — ще следя стопа и целите."
+        }
+        trades(done) { book -> list.fold(book) { b, t -> MyTrades.add(b, t) } }
     }
 
     fun closeTrade(id: String, price: Double, reason: String) =
@@ -359,6 +379,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTrade(t: MyTrade) = trades("Сделката е обновена.") { MyTrades.update(it, t) }
 
     fun deleteTrade(id: String) = trades("Сделката е изтрита.") { MyTrades.delete(it, id) }
+
+    // ---------------------------------------------------------------- моите сметки
+
+    /** Записът на сметките чака текущия цикъл (той също ги обновява). */
+    private fun accounts(done: String? = null, change: (AccountBook) -> AccountBook) = viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) { Cycle.LOCK.withLock { app.files.saveAccounts(change(app.files.accounts())) } }
+            if (done != null) say(done)
+        } catch (e: Throwable) {
+            say("Сметки: " + (e.message ?: e.javaClass.simpleName))
+        }
+        load()
+    }
+
+    private fun account(id: String, done: String?, change: (PropAccount) -> PropAccount) =
+        accounts(done) { b -> b.copy(accounts = b.accounts.map { if (it.id == id) change(it) else it }) }
+
+    fun addAccount(a: PropAccount) = accounts("Сметката е добавена.") { it.copy(accounts = it.accounts + a) }
+    fun saveAccount(a: PropAccount) = account(a.id, "Сметката е запазена.") { a }
+    fun deleteAccount(id: String) = accounts("Сметката е изтрита (сделките остават в „Моите сделки“).") { b -> b.copy(accounts = b.accounts.filter { it.id != id }) }
+    fun passPhase(id: String) = account(id, "Записано: мина фазата. Балансът започва отначало.") { Prop.passPhase(it, nowSeconds()) }
+    fun scaleAccount(a: PropAccount, size: Double) = account(a.id, "Записано: новият размер е ${Prop.money(size, a.currency)}. Лотовете се смятат по него.") { Prop.scale(it, size, nowSeconds()) }
+    fun payout(id: String, gross: Double, received: Double) = account(id, "Тегленето е записано.") { Prop.payout(it, gross, received, nowSeconds()) }
+    fun syncAccount(id: String, balance: Double) = account(id, "Балансът е синхронизиран.") { Prop.sync(it, _state.value.trades, balance, nowSeconds()) }
+    fun setDayFloor(id: String, floor: Double?) = account(id, if (floor == null) "Ръчното дъно е махнато." else "Днешното дъно е записано.") { Prop.setDayFloor(it, floor, nowSeconds()) }
+    fun failAccount(id: String) = account(id, "Сметката е отбелязана като загубена.") { Prop.fail(it, nowSeconds()) }
+    fun closeAccount(id: String) = account(id, "Сметката е приключена.") { Prop.close(it, nowSeconds()) }
+    fun reopenAccount(id: String) = account(id, "Сметката е активна отново.") { Prop.reopen(it, nowSeconds()) }
+    fun rulesChecked(id: String) = account(id, "Записано: правилата са проверени днес.") { it.copy(rulesCheckedAt = nowSeconds()) }
 
     /** Графиката на сигнала, по който е сделката (ако сигналът още е в списъка). */
     fun chartFor(t: MyTrade) {

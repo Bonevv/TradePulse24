@@ -112,6 +112,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                         Toggle("🔊 Глас включен", s.voiceOn) { v -> set { it.copy(voiceOn = v) }; if (!v) vm.stopSpeaking() }
                         Hint(if (s.voiceOn) "Докато говори, горе на екрана и в известието има бутон „Спри“." else "Гласът е изключен изцяло. Известията остават.", Muted)
                         Toggle("Чети сигналите", s.speakSignals) { v -> set { it.copy(speakSignals = v) } }
+                        Toggle("Чети напомнянията за сметките (лимит, личен стоп, новини, теглене)", s.speakProp) { v -> set { it.copy(speakProp = v) } }
                         if (s.speakSignals) Column(Modifier.padding(start = 16.dp)) {
                             Toggle("нов сигнал (чакаща поръчка)", s.speakNew) { v -> set { it.copy(speakNew = v) } }
                             Toggle("вход — поръчката е изпълнена", s.speakFills) { v -> set { it.copy(speakFills = v) } }
@@ -171,6 +172,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                     }
                 }
                 SettingsPage.UPDATES -> UpdatesPanel(state, vm)
+                SettingsPage.STATUS -> StatusSection(state)
             }
             Spacer(Modifier.height(24.dp))
         }

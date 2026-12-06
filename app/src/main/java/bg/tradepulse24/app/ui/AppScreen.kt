@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBox
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Notifications
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class Tab(val label: String, val icon: ImageVector) {
     SIGNALS("Сигнали", Icons.Filled.Notifications),
+    ACCOUNTS("Сметки", Icons.Filled.AccountBox),
     NEWS("Новини", Icons.Filled.DateRange),
     ASK("Пулс AI", Icons.Filled.Face),
     STRATEGIES("Стратегии", Icons.Filled.Star),
@@ -65,6 +67,7 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
             if (state.chartSignal != null) ChartScreen(state, vm)
             else when (tab) {
                 Tab.SIGNALS -> SignalsScreen(state, vm, openSettings = { tabFlow.value = Tab.SETTINGS }, openAsk = { tabFlow.value = Tab.ASK })
+                Tab.ACCOUNTS -> AccountsScreen(state, vm)
                 Tab.NEWS -> NewsScreen(state, vm)
                 Tab.ASK -> AskScreen(state, vm)
                 Tab.STRATEGIES -> StrategiesScreen(state, vm)

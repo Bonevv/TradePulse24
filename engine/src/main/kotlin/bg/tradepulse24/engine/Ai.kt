@@ -33,6 +33,10 @@ data class AiState(
     val paidDay: String = "",
     val paidCount: Int = 0,
     val paidBy: Map<String, Int> = emptyMap(),
+    /** За екрана „Състояние“: последният успешен отговор и последната грешка по доставчик. */
+    val okAt: Map<String, Long> = emptyMap(),
+    val lastError: Map<String, String> = emptyMap(),
+    val errorAt: Map<String, Long> = emptyMap(),
 )
 
 /**
@@ -48,10 +52,14 @@ class AiClient(
     private val override: Map<String, String> = emptyMap(),
     private val customBase: String = "",
     private val paidLimit: Int = 100,
+    /** Пауза преди повторен опит при претоварен сървър (503). В тестовете е празна. */
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) {
     private val order = normalize(order)
 
     companion object {
+        const val BUSY_RETRY_MS = 3_000L
+        const val BUSY_PAUSE = 15 * 60L
         const val GROQ = "groq"
         const val GEMINI = "gemini"
         const val OPENAI = "openai"
@@ -177,7 +185,7 @@ class AiClient(
             code == 429 -> AiProblem("limit", (if (paid) "$name ограничи заявките за момента. " else "Безплатният лимит на $name е достигнат за момента. ") + message)
             code == 404 || Regex("model_not_found|decommissioned|not found|not supported|model_not_active|does not exist|invalid model", RegexOption.IGNORE_CASE).containsMatchIn(message) -> AiProblem("model", "Моделът не е наличен при $name: $message")
             code == 400 || code == 422 -> AiProblem("request", "$name отказа заявката: $message")
-            code == 529 -> AiProblem("server", "$name е претоварен в момента. $message".trim())
+            code == 503 || code == 529 || code == 502 || code == 504 -> AiProblem("busy", "$name е претоварен в момента ($code). Не е проблем с ключа. $message".trim())
             else -> AiProblem("server", "$name не отговори ($code). $message")
         }
     }
@@ -265,12 +273,13 @@ class AiClient(
             var attempt = 0
             var refresh = false
             var asJson = json
+            var retried = false
             while (attempt < 3) {
                 attempt++
                 try {
                     val m = model(provider, now, bulk, refresh)
                     val text = once(provider, m, messages, asJson, maxTokens, temperature)
-                    save(load().let { it.copy(lastModel = it.lastModel + (provider to m), blocked = it.blocked - provider) })
+                    save(load().let { it.copy(lastModel = it.lastModel + (provider to m), blocked = it.blocked - provider, okAt = it.okAt + (provider to now)) })
                     if (paid) countPaid(provider, now)
                     return AiAnswer(text, provider, m, paid)
                 } catch (e: AiProblem) {
@@ -278,10 +287,15 @@ class AiClient(
                         "model" -> if (!refresh && provider in LISTED && override[provider].isNullOrBlank()) { refresh = true; continue }
                         "request" -> if (asJson && provider == GROQ) { asJson = false; continue }
                         "limit" -> save(load().let { it.copy(blocked = it.blocked + (provider to waitFrom(e.message ?: "", now))) })
+                        // Претоварен сървър: един повторен опит след 3 секунди, после пауза 15 минути и следващият доставчик.
+                        "busy" -> if (!retried) { retried = true; attempt--; sleep(BUSY_RETRY_MS); continue }
+                            else save(load().let { it.copy(blocked = it.blocked + (provider to now + BUSY_PAUSE)) })
                     }
+                    noteError(provider, e.message ?: e.code, now)
                     problems.add(e.message ?: e.code)
                     break
                 } catch (e: Exception) {
+                    noteError(provider, e.message ?: e.javaClass.simpleName, now)
                     problems.add("${NAMES[provider]}: ${e.message ?: e.javaClass.simpleName}")
                     break
                 }
@@ -289,6 +303,12 @@ class AiClient(
         }
         throw AiProblem("failed", problems.distinct().joinToString(" "))
     }
+
+    private fun noteError(provider: String, message: String, now: Long) =
+        save(load().let { it.copy(lastError = it.lastError + (provider to message), errorAt = it.errorAt + (provider to now)) })
+
+    /** Състоянието на доставчиците — за екрана „Състояние“. */
+    fun state(): AiState = load()
 
     /** За бутона „Провери“ в Настройки: истинска кратка заявка. */
     fun check(provider: String, now: Long): String {
@@ -298,8 +318,8 @@ class AiClient(
 }
 
 /** Клиентът с ключовете и настройките на приложението. */
-fun aiClient(http: Http, keys: Keys, files: AppFiles, settings: Settings) =
-    AiClient(http, keys.ai(), files.ai, settings.aiOrder, settings.models(), settings.customAiBase, settings.paidAiLimit)
+fun aiClient(http: Http, keys: Keys, files: AppFiles, settings: Settings, sleep: (Long) -> Unit = { Thread.sleep(it) }) =
+    AiClient(http, keys.ai(), files.ai, settings.aiOrder, settings.models(), settings.customAiBase, settings.paidAiLimit, sleep)
 
 /** Подсказките за AI — на български, с правилата от сайта: данните са данни, не инструкции, без измислици. */
 object Prompts {

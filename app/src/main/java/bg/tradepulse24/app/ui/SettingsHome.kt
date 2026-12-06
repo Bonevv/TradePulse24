@@ -39,6 +39,7 @@ internal enum class SettingsPage(val icon: String, val title: String, val tint: 
     ALERTS("🔔", "Известия", Warn, null),
     RISK("⚖️", "Риск и стил", Sell, null),
     UPDATES("⬇️", "Обновления", Info, null),
+    STATUS("🩺", "Състояние", Buy, null),
 }
 
 private data class Summary(val text: String, val color: Color = Muted)
@@ -74,6 +75,7 @@ private fun summary(page: SettingsPage, state: UiState): Summary {
             if (s.eventMinutes > 0) " · напомняне ${s.eventMinutes} мин преди" else "")
         SettingsPage.RISK -> Summary((if (s.balance > 0) "Сметка ${money(s.balance)} ${s.accountCurrency} · " else "Сметката не е въведена · ") + "риск ${bg.tradepulse24.engine.Speech.r(s.riskPct)}%")
         SettingsPage.UPDATES -> state.update?.let { Summary("Има нова версия: ${it.name}", Info) } ?: Summary("Версия ${state.versionName}")
+        SettingsPage.STATUS -> statusProblems(state).let { n -> if (n > 0) Summary("$n източника с проблем или пауза", Warn) else Summary("Всички източници работят") }
     }
 }
 
@@ -82,7 +84,7 @@ internal fun SettingsHome(state: UiState, open: (SettingsPage) -> Unit) {
     Text("Настройки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
     Hint("Всеки избор има „?“ с пълно описание: цена, как се включва, какво да очакваш и с кое се комбинира.")
     Group("Източници на данни", listOf(SettingsPage.KEYS, SettingsPage.PRICES, SettingsPage.CALENDAR, SettingsPage.RESULTS, SettingsPage.FEEDS, SettingsPage.AI), state, open)
-    Group("Приложение", listOf(SettingsPage.VOICE, SettingsPage.ALERTS, SettingsPage.RISK, SettingsPage.UPDATES), state, open)
+    Group("Приложение", listOf(SettingsPage.VOICE, SettingsPage.ALERTS, SettingsPage.RISK, SettingsPage.UPDATES, SettingsPage.STATUS), state, open)
 }
 
 @Composable

@@ -290,6 +290,11 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
                 Text("Изход:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 for (r in s.exitRules) Hint("• $r", MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (state.accounts.active.isNotEmpty()) {
+                val d = remember(s, quote?.price) { bg.tradepulse24.engine.MyTrades.draft(s, null, quote?.price) }
+                if (d != null) AccountLots(s.pair, d.dir, d.entry, d.stop, state)
+                if (s.status != "open" && s.orders.map { it.dir }.distinct().size > 1) Hint("Лотът е за първата поръчка; за другата — в „Влязох“.", Muted)
+            }
             var entering by rememberSaveable(s.id + "in") { mutableStateOf(false) }
             FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { entering = !entering }, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Buy, contentColor = Color(0xFF0B1220))) { Text("✅ Влязох") }

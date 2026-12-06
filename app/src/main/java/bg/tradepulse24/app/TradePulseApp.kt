@@ -144,8 +144,8 @@ object Notifier {
 
     fun post(context: Context, a: Announcement) {
         if (!allowed(context)) return
-        val channel = when (a.kind) { "signal", "trade" -> SIGNALS; "brief" -> BRIEF; else -> NEWS }
-        val tab = when (a.kind) { "signal", "trade" -> "signals"; else -> "news" }
+        val channel = when (a.kind) { "signal", "trade", "prop" -> SIGNALS; "brief" -> BRIEF; else -> NEWS }
+        val tab = when (a.kind) { "signal", "trade" -> "signals"; "prop" -> "accounts"; else -> "news" }
         val intent = Intent(context, MainActivity::class.java).putExtra(EXTRA_TAB, tab).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(context, a.key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(context, channel)
@@ -155,8 +155,8 @@ object Notifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(a.body))
             .setAutoCancel(true)
             .setContentIntent(pending)
-            .setCategory(if (a.kind == "signal" || a.kind == "trade") NotificationCompat.CATEGORY_RECOMMENDATION else NotificationCompat.CATEGORY_EVENT)
-            .setPriority(if (a.kind == "signal" || a.kind == "trade") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(if (a.kind == "signal" || a.kind == "trade" || a.kind == "prop") NotificationCompat.CATEGORY_RECOMMENDATION else NotificationCompat.CATEGORY_EVENT)
+            .setPriority(if (a.kind == "signal" || a.kind == "trade" || a.kind == "prop") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(a.key.hashCode(), n) }
     }

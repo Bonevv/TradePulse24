@@ -87,6 +87,8 @@ data class Settings(
     val balance: Double = 0.0,
     val accountCurrency: String = "USD",
     val riskPct: Double = 1.0,
+    /** Гласови напомняния за „Моите сметки“ (дневен лимит, личен стоп, новини, теглене). */
+    val speakProp: Boolean = true,
     /** Хранилище в GitHub за обновления ("собственик/име"); празно = това, от което е компилирано. */
     val updateRepo: String = "",
 ) {

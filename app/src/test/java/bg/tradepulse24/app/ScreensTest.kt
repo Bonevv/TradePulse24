@@ -5,7 +5,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import android.graphics.Canvas
 import androidx.compose.ui.test.hasScrollToKeyAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -24,6 +27,10 @@ import bg.tradepulse24.engine.Headline
 import bg.tradepulse24.engine.HeadlineState
 import bg.tradepulse24.engine.JSON
 import bg.tradepulse24.engine.MarketStatus
+import bg.tradepulse24.engine.MyTrade
+import bg.tradepulse24.engine.Prop
+import bg.tradepulse24.engine.PropAccount
+import bg.tradepulse24.engine.PropFirms
 import bg.tradepulse24.engine.Order
 import bg.tradepulse24.engine.Signal
 import bg.tradepulse24.engine.SignalRun
@@ -89,7 +96,12 @@ class ScreensTest {
             Headline("h1", "fxstreet", "FXStreet", "Gold hits record as Fed cut bets rise", "https://example.com", now - 1200, currencies = listOf("XAU", "USD"), titleBg = "Златото на рекорд при залози за понижение от Фед", impact = "high", tone = mapOf("XAU" to 1, "USD" to -1), why = "По-ниски лихви подкрепят златото."),
             Headline("h2", "ecb", "ЕЦБ", "ECB publishes Financial Stability Review", "", now - 5000, currencies = listOf("EUR")),
         )
-        writeAtomic(f.headlines, JSON.encodeToString(HeadlineState.serializer(), HeadlineState(headlines, now)))
+        val feedStatus = mapOf(
+            "fxstreet" to bg.tradepulse24.engine.FeedStatus(true, now - 600, 25),
+            "google" to bg.tradepulse24.engine.FeedStatus(false, now - 900, 0, "временно ограничен до ${bg.tradepulse24.engine.MarketTime.label(now + 6300, now)} — твърде много заявки (429). Другите източници работят.", now + 6300),
+            "fed" to bg.tradepulse24.engine.FeedStatus(true, now - 600, 4),
+        )
+        writeAtomic(f.headlines, JSON.encodeToString(HeadlineState.serializer(), HeadlineState(headlines, now, feedStatus)))
         writeAtomic(f.cycle, JSON.encodeToString(CycleState.serializer(), CycleState(lastRun = now - 120, log = listOf(Announcement("a", "signal", now - 900, "Нов сигнал · XAU/USD", "покупка над 2650,5 · стоп 2640", "", false)))))
         writeAtomic(f.brief, JSON.encodeToString(Brief.serializer(), Brief("d", now - 3000, "Днес в 15:30 излизат данните за заетостта в САЩ. Златото е близо до рекорда.", "gpt-oss-120b")))
         // Моите сделки: отворена по пробива на Дончиан и две затворени.
@@ -97,6 +109,31 @@ class ScreensTest {
         val done = bg.tradepulse24.engine.MyTrades.open(signals[3], -1, 0.6612, 0.5, 0.6640, 0.6560, null, now - 86000, "USD")
         var book = bg.tradepulse24.engine.TradeBook(open = listOf(mine))
         book = bg.tradepulse24.engine.MyTrades.close(bg.tradepulse24.engine.MyTrades.add(book, done), done.id, 0.6570, now - 4000, "tp1") { null }
+        // Моите сметки: FTMO 100K (фаза 1) и The5ers 10K (финансирана), плюс една загубена — за честния баланс.
+        val ftmo = Prop.create("acc-ftmo", "FTMO 100K", PropFirms.get("ftmo-2step"), 100_000.0, "USD", 1, now - 6 * 86400, 540.0, "", now - 6 * 86400).copy(stopLosses = 3, platform = "MT5")
+        val t5 = Prop.create("acc-t5", "The5ers 10K", PropFirms.get("the5ers-hs-new"), 10_000.0, "USD", 0, now - 40 * 86400, 69.0, "", now - 20 * 86400)
+            .copy(payouts = listOf(bg.tradepulse24.engine.PropPayout(now - 5 * 86400, 500.0, 400.0)), platform = "MT5")
+        val lost = Prop.fail(Prop.create("acc-old", "The5ers 5K (стара)", PropFirms.get("the5ers-hs-new"), 5_000.0, "USD", 1, now - 90 * 86400, 35.0, "", now - 90 * 86400), now - 60 * 86400)
+        f.saveAccounts(bg.tradepulse24.engine.AccountBook(listOf(ftmo, t5, lost)))
+        fun acc(id: String, a: PropAccount, pair: String, dir: Int, entry: Double, stop: Double, lots: Double, opened: Long, closed: Long? = null, money: Double? = null) = MyTrade(
+            id = id, signalId = "x-$id", strategy = "lib_ema_9_21-H1", strategyName = "EMA 9/21 пресичане", pair = pair, pairName = bg.tradepulse24.engine.Instruments.get(pair)!!.name,
+            tf = "H1", tfLabel = "1 час", dir = dir, entry = entry, lots = lots, stop = stop, openedAt = opened, risk = kotlin.math.abs(entry - stop), currency = "USD",
+            status = if (closed == null) "open" else "closed", exitPrice = closed?.let { entry }, closedAt = closed, exitReason = closed?.let { "manual" }, money = money, account = a.id, accountName = a.name)
+        val d = 86400L
+        val accountTrades = listOf(
+            acc("f1", ftmo, "EURUSD", 1, 1.0790, 1.0760, 2.0, now - 4 * d - 3600, now - 4 * d, 1850.0),
+            acc("f2", ftmo, "GBPUSD", -1, 1.2710, 1.2740, 1.5, now - 3 * d - 3600, now - 3 * d, -420.0),
+            acc("f3", ftmo, "XAUUSD", 1, 2620.0, 2612.0, 0.8, now - 2 * d - 3600, now - 2 * d, 960.0),
+            acc("f4", ftmo, "USDJPY", 1, 154.9, 154.5, 1.6, now - 3 * 3600, now - 2 * 3600, -650.0),
+            acc("t1", t5, "EURUSD", 1, 1.0700, 1.0680, 0.3, now - 15 * d - 3600, now - 15 * d, 450.0),
+            acc("t2", t5, "XAUUSD", 1, 2600.0, 2594.0, 0.1, now - 12 * d - 3600, now - 12 * d, 380.0),
+            acc("t3", t5, "GBPUSD", -1, 1.2800, 1.2820, 0.25, now - 8 * d - 3600, now - 8 * d, 210.0),
+            acc("t4", t5, "EURUSD", 1, 1.0760, 1.0740, 0.3, now - 3 * d - 3600, now - 3 * d, 320.0),
+            acc("t5", t5, "USDJPY", -1, 155.2, 155.5, 0.2, now - d - 3600, now - d, -90.0),
+        )
+        val openOnAccounts = listOf(acc("f5", ftmo, "EURUSD", 1, 1.0820, 1.0790, 2.0, now - 3600))
+        val paper = bg.tradepulse24.engine.MyTrades.open(signals[0], 1, 154.33, 0.5, 153.5, 155.9, 157.2, now - 3000, "USD", paper = true)
+        book = book.copy(open = book.open + openOnAccounts + paper, closed = book.closed + accountTrades)
         f.saveTrades(book)
         f.saveChat(listOf(ChatMessage("user", "Какво да следя днес?"), ChatMessage("assistant", "Основното събитие е докладът за заетостта в САЩ в 15:30. Внимавай с отворената позиция по USD/JPY.")))
     }
@@ -169,7 +206,7 @@ class ScreensTest {
         scrollTo("h-active")
         compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
         compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд", substring = true)[0].performClick()
+        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Примерни цели", substring = true)[0].performScrollTo()
     }
@@ -196,13 +233,13 @@ class ScreensTest {
         scrollTo("h-active")
         compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
         compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд", substring = true)[0].performClick()
+        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("✅ Влязох")[0].performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Запиши")[0].performScrollTo()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeHistory() = shoot("phone-16-trade-history", Tab.SIGNALS, "печеливши 1") { scrollTo("hist") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeHistory() = shoot("phone-16-trade-history", Tab.SIGNALS, "сделки · печеливши") { scrollTo("hist") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsAi() = shoot("phone-17-settings-ai", Tab.SETTINGS, "Ред на доставчиците") {
         page("AI")
         compose.onAllNodesWithText("Дневен лимит извън Groq и Gemini")[0].performScrollTo()
@@ -242,6 +279,47 @@ class ScreensTest {
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletCalendarWeek() = shoot("tablet-4-calendar-week", Tab.NEWS, "Тази седмица") {
         compose.onAllNodesWithText("Седмица")[0].performClick()
     }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccounts() = shoot("phone-27-accounts", Tab.ACCOUNTS, "Днес можеш да загубиш още")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccountFunded() = shoot("phone-28-account-funded", Tab.ACCOUNTS, "Път към скалиране") { scrollTo("a-acc-t5") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccountRules() = shoot("phone-29-account-rules", Tab.ACCOUNTS, "Дневна загуба") {
+        compose.onAllNodesWithText("📋 Правила")[0].performScrollTo().performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("Максимална загуба")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneRulesHelp() = shoot("phone-30-rules-help", Tab.ACCOUNTS, "ПРИМЕР", dialog = true) {
+        compose.onAllNodesWithText("📋 Правила")[0].performScrollTo().performClick(); compose.waitForIdle()
+        compose.onAllNodes(androidx.compose.ui.test.hasText("?") and androidx.compose.ui.test.hasClickAction())[2].performScrollTo().performClick()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccountsBottom() = shoot("phone-31-honest-balance", Tab.ACCOUNTS, "Честен баланс") { scrollTo("honest") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAddAccount() = shoot("phone-32-add-account", Tab.ACCOUNTS, "Нова prop сметка") {
+        compose.onAllNodesWithText("＋ Добави")[0].performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("The5%ers")[0].performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("Етап")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterAccounts() = shoot("phone-33-enter-accounts", Tab.SIGNALS, "Предложено") {
+        scrollTo("h-active")
+        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("✅ Влязох")[0].performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("The5ers 10K").onLast().performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Предложено", substring = true)[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalLots() = shoot("phone-34-signal-lots", Tab.SIGNALS, "Лот по сметки") {
+        scrollTo("h-active")
+        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasScrollToKeyAction())[0].performScrollToNode(hasText("Пулс: обясни"))
+        compose.waitForIdle()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStatus() = shoot("phone-35-status", Tab.SETTINGS, "временно ограничен до") {
+        page("Състояние"); compose.onAllNodesWithText("Google News е неофициален", substring = true)[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletAccounts() = shoot("tablet-5-accounts", Tab.ACCOUNTS, "Днес можеш да загубиш още")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletNews() = shoot("tablet-2-news", Tab.NEWS, "Нови работни места")
 }

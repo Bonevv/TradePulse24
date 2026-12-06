@@ -15,7 +15,7 @@ import java.time.DayOfWeek
 @Serializable
 data class Announcement(
     val key: String,
-    /** signal, event, result, headline, brief */
+    /** signal, event, result, headline, brief, trade, prop */
     val kind: String,
     val time: Long,
     val title: String,
@@ -57,6 +57,7 @@ class AppFiles(val root: File) {
     val settings = File(root, "settings.json")
     val update = File(root, "update.json")
     val trades = File(root, "trades.json")
+    val accounts = File(root, "accounts.json")
     val store = PriceStore(root)
 
     init { root.mkdirs() }
@@ -73,6 +74,8 @@ class AppFiles(val root: File) {
     fun saveChat(list: List<ChatMessage>) = writeAtomic(chat, JSON.encodeToString(ListSerializer(ChatMessage.serializer()), list.takeLast(40)))
     fun trades(): TradeBook = MyTrades.load(trades)
     fun saveTrades(book: TradeBook) = MyTrades.save(trades, book)
+    fun accounts(): AccountBook = Prop.load(accounts)
+    fun saveAccounts(book: AccountBook) = Prop.save(accounts, book)
 }
 
 /**
@@ -90,7 +93,7 @@ class Cycle(
     companion object { val LOCK = Mutex() }
 
     private val settings = files.settings()
-    private val ai by lazy { aiClient(http, keys, files, settings) }
+    private val ai by lazy { aiClient(http, keys, files, settings, sleep) }
 
     suspend fun run(now: Long, force: Boolean = false): CycleReport = LOCK.withLock { withContext(Dispatchers.IO) { runLocked(now, force) } }
 
@@ -156,6 +159,25 @@ class Cycle(
             alerts.forEach { announce(it) }
         }
 
+        // 2б. Моите сметки: лимити, теглене, скалиране, новини, уикенд; equity при нулирането на деня.
+        val accounts = files.accounts()
+        if (accounts.active.isNotEmpty()) {
+            try {
+                val quotes = files.store.state().quotes
+                val tradesNow = files.trades()
+                val events = files.calendar().events
+                val updated = accounts.accounts.map { a ->
+                    if (!a.active) return@map a
+                    val st = Prop.status(a, tradesNow, quotes, now)
+                    Prop.reminders(st, events, tradesNow, now, settings.voiceOn && settings.speakProp).forEach { announce(it) }
+                    Prop.snapshot(a, st, tradesNow, now)
+                }
+                if (updated != accounts.accounts) files.saveAccounts(accounts.copy(accounts = updated))
+            } catch (e: Throwable) {
+                errors.add("Сметки: " + (e.message ?: e.javaClass.simpleName))
+            }
+        }
+
         // 3. Календар: ForexFactory (на час; само текущата седмица) + избраните източници за следващите седмици (на 6 часа).
         // Безплатният календар няма резултати — те идват от заглавията (стъпка 5).
         var calendar = files.calendar()
@@ -198,6 +220,10 @@ class Cycle(
                 if (feed.kind == "api" && apiKey.isNullOrEmpty()) continue
                 if (feed.id == Feeds.ALPHA_VANTAGE && now - (status[feed.id]?.at ?: 0) < NewsApi.ALPHA_EVERY) continue
                 if (feed.kind != "api" && feed.url.isBlank()) continue
+                val last = status[feed.id]
+                if (last != null && last.until > now) continue
+                if (Feeds.google(feed) && last != null && now - last.at < Feeds.GOOGLE_EVERY) continue
+                if (feed.id == "gold" && settings.feeds.any { it.id == "google" && it.enabled }) continue
                 try {
                     val list = when (feed.id) {
                         Feeds.FINNHUB -> http.get(NewsApi.FINNHUB_URL, NewsApi.finnhubHeaders(apiKey!!), 20_000).let { r ->
@@ -205,10 +231,14 @@ class Cycle(
                         Feeds.ALPHA_VANTAGE -> http.get(NewsApi.alphaUrl(apiKey!!, now), emptyMap(), 20_000).let { r ->
                             if (r.code != 200) throw IllegalStateException("отговор ${r.code}"); NewsApi.alphaVantage(r.body, feed, now) }
                         else -> http.get(feed.url, mapOf("Accept" to "application/rss+xml, application/atom+xml, application/xml, text/xml"), 20_000).let { r ->
+                            if (r.code == 429) throw RateLimited("твърде много заявки (429)")
                             if (r.code != 200) throw IllegalStateException("отговор ${r.code}"); Rss.parse(r.body, feed, now) }
                     }
                     merged = Rss.merge(merged, list, now)
                     status[feed.id] = FeedStatus(true, now, list.size)
+                } catch (e: RateLimited) {
+                    val until = now + Feeds.LIMIT_PAUSE
+                    status[feed.id] = FeedStatus(false, now, 0, "временно ограничен до ${MarketTime.label(until, now)} — твърде много заявки (429). Другите източници работят.", until)
                 } catch (e: Throwable) {
                     status[feed.id] = FeedStatus(false, now, 0, e.message ?: e.javaClass.simpleName)
                 }
