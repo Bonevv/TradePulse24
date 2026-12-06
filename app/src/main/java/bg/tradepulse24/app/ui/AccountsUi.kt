@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +48,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import bg.tradepulse24.app.nowSeconds
 import bg.tradepulse24.engine.MarketTime
+import bg.tradepulse24.engine.Coach
+import bg.tradepulse24.engine.MyRules
+import bg.tradepulse24.engine.MyTrade
 import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropAccount
 import bg.tradepulse24.engine.PropFirms
@@ -100,43 +105,58 @@ private fun Big(label: String, value: String, color: Color, modifier: Modifier =
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountsScreen(state: UiState, vm: MainViewModel) {
     val book = state.accounts
-    val active = book.active
+    val main = book.main
+    // Основната първа: нейният лот е в изречението при сигнала.
+    val active = book.active.sortedBy { if (it.id == main?.id) 0 else 1 }
     val inactive = book.accounts.filter { !it.active }
+    val many = active.size > 1
     var adding by rememberSaveable { mutableStateOf(false) }
+    var kind by rememberSaveable { mutableStateOf("prop") }
+    // „Първи стъпки“ в „Сигнали“ отваря формуляра за избрания вид сметка.
+    LaunchedEffect(state.addKind) { state.addKind?.let { kind = it; adding = true; vm.addShown() } }
+    fun add(k: String) { kind = k; adding = true }
     LazyVerticalGrid(GridCells.Adaptive(380.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         fullLine("head") {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Моите сметки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Button(onClick = { adding = !adding }) { Text(if (adding) "Затвори" else "＋ Добави") }
+                    Button(onClick = { if (adding) adding = false else add("prop") }) { Text(if (adding) "Затвори" else "＋ Добави") }
                 }
-                Hint("Брокерът не се пипа: балансът се смята от сделките, отбелязани с „Влязох“ и „Затвори“. Синхронизирай с платформата поне веднъж на ден — така комисионите и суаповете влизат в сметката.")
+                Hint("Брокерът не се пипа: балансът се смята от „Влязох“ и „Затвори“. Синхронизирай с платформата поне веднъж на ден — така комисионите и суаповете влизат в сметката." +
+                    if (many) " ★ — основната сметка: нейният лот е в изречението при сигнала." else "")
             }
         }
-        if (adding) fullLine("add") { AddAccountForm(state, vm) { adding = false } }
+        if (adding) fullLine("add") { AddAccountForm(state, vm, kind, { kind = it }) { adding = false } }
+        fullLine("rules") { MyRulesPanel(state, vm) }
         if (book.accounts.isEmpty() && !adding) fullLine("empty") {
             Panel {
                 Text("Още няма сметки", fontWeight = FontWeight.SemiBold)
-                Hint("Добави prop сметка (FTMO, The5%ers, FundedNext, FundingPips или друга) или лична сметка. Приложението ще:\n" +
-                    "• показва колко още можеш да загубиш днес и общо, ако всички стопове ударят;\n" +
-                    "• смята лота за всяка сметка при всеки сигнал;\n" +
-                    "• спира те преди „Влязох“ при дневен лимит, новини, уикенд или личен стоп;\n" +
+                Hint("Добави сметката си — лична, prop (FTMO, The5%ers, FundedNext, FundingPips или друга) или „на хартия“ за упражнение без пари. Приложението ще:\n" +
+                    "• казва с едно изречение при всеки сигнал какво да направиш и с колко лота;\n" +
+                    "• показва колко още можеш да загубиш днес, ако всички стопове ударят;\n" +
+                    "• спира те преди „Влязох“ при дневен стоп, новини, уикенд и лимитите на фирмата;\n" +
                     "• напомня за теглене, минимум дни, неактивност и скалиране.")
+                FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { add("personal") }) { Text("Лична") }
+                    OutlinedButton(onClick = { add("prop") }) { Text("Prop фирма") }
+                    OutlinedButton(onClick = { add("paper") }) { Text("📝 На хартия") }
+                }
             }
         }
-        items(active, key = { "a-" + it.id }) { AccountCard(it, state, vm) }
-        val loose = state.trades.open.filter { it.account == null && !it.paper }
+        items(active, key = { "a-" + it.id }) { AccountCard(it, state, vm, main = it.id == main?.id, many = many) }
+        val loose = state.trades.open.filter { it.account == null }
         if (loose.isNotEmpty()) fullLine("loose") {
             Panel {
                 Text("Сделки без сметка · ${loose.size}", fontWeight = FontWeight.SemiBold)
-                val base = state.settings.balance.takeIf { it > 0 }
-                for (e in Prop.exposure(loose, state.prices.quotes, base).take(4)) Hint(Prop.exposureText(e, state.settings.accountCurrency), if ((e.risesPct ?: 0.0) >= 2 || (e.fallsPct ?: 0.0) >= 2) Warn else Muted)
-                if (base == null) Hint("Въведи сметката в Настройки → Риск, за да виждаш процентите.")
+                for ((cur, l) in loose.groupBy { it.currency }) for (e in Prop.exposure(l, state.prices.quotes, null).take(4)) Hint(Prop.exposureText(e, cur))
+                Hint("За тях лимитите и „Моите правила“ не се проверяват. Следващия път избери сметка във „Влязох“.", Muted)
             }
         }
+        fullLine("path") { PathPanel(state) }
         val honest = Prop.honest(book.accounts)
         if (honest.isNotEmpty()) fullLine("honest") {
             Panel {
@@ -153,16 +173,6 @@ fun AccountsScreen(state: UiState, vm: MainViewModel) {
                 }
             }
         }
-        val paper = state.trades.paperTotals()
-        val paperOpen = state.trades.open.count { it.paper }
-        if (paper.count > 0 || paperOpen > 0) fullLine("paper") {
-            Panel {
-                Text("📝 На хартия", fontWeight = FontWeight.SemiBold)
-                Hint((if (paperOpen > 0) "Отворени: $paperOpen · " else "") +
-                    (if (paper.count == 0) "още няма затворени." else "затворени: ${paper.count}, печеливши ${paper.wins} · ${signed(paper.money)} ${state.settings.accountCurrency} · ${signed(paper.r)}R."))
-                Hint("Не влизат в сметките, в риска и в сбора на историята.", Muted)
-            }
-        }
         if (inactive.isNotEmpty()) {
             fullLine("h-old") { SectionTitle("Неактивни · ${inactive.size}") }
             items(inactive, key = { "i-" + it.id }) { a ->
@@ -172,14 +182,14 @@ fun AccountsScreen(state: UiState, vm: MainViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(a.name, fontWeight = FontWeight.SemiBold)
                             Hint((if (a.status == "failed") "загубена" else "приключена") + " · " + (a.history.lastOrNull()?.let { dateText(it.at) } ?: "") +
-                                " · такса ${m(a.fee + a.extraFees, a.currency)} · получени ${m(a.payouts.sumOf { it.received } + a.refunded, a.currency)}")
+                                if (a.prop) " · такса ${m(a.fee + a.extraFees, a.currency)} · получени ${m(a.payouts.sumOf { it.received } + a.refunded, a.currency)}" else "")
                         }
                         TextButton(onClick = { vm.reopenAccount(a.id) }) { Text("Активирай") }
                         TextButton(onClick = { deleting = true }) { Text("✕", color = Muted) }
                     }
                 }
                 if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Да изтрия ли „${a.name}“?") },
-                    text = { Text("Сметката изчезва от честния баланс. Сделките остават в „Моите сделки“.") },
+                    text = { Text("Сметката изчезва и от честния баланс. Сделките остават в „Моите сделки“.") },
                     confirmButton = { TextButton(onClick = { vm.deleteAccount(a.id); deleting = false }) { Text("Изтрий", color = Sell) } },
                     dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отказ") } })
             }
@@ -187,11 +197,194 @@ fun AccountsScreen(state: UiState, vm: MainViewModel) {
     }
 }
 
-/** Таблото на една сметка: колко остава днес и общо, цел, дни, теглене, скалиране, риск по валута. */
+// ——— Моите правила ———
+
+/** „Риск 0,5% на сделка · спри след 2 губещи или при −1,5% за деня · …“ — правилата с думи. */
+fun rulesText(r: MyRules, newsMinutes: Int): String {
+    val day = listOfNotNull(r.dayLosses.takeIf { it > 0 }?.let { "след $it губещи" }, r.dayPct.takeIf { it > 0 }?.let { "при −${p(it)} за деня" })
+    return listOfNotNull(
+        "Риск ${p(r.riskPct)} на сделка",
+        day.takeIf { it.isNotEmpty() }?.let { "спри " + it.joinToString(" или ") },
+        r.weekPct.takeIf { it > 0 }?.let { "седмичен стоп −${p(it)}" },
+        r.openPct.takeIf { it > 0 }?.let { "до ${p(it)} в отворени сделки" },
+        r.currencyPct.takeIf { it > 0 }?.let { "до ${p(it)} в една валута" },
+        r.drawdownPct.takeIf { it > 0 }?.let { "рискът наполовина при спад ${p(it)}" },
+        if (r.needStop) "само със стоп" else "стопът не е задължителен",
+        if (newsMinutes > 0) "пауза ±$newsMinutes мин около важни новини" else null,
+    ).joinToString(" · ") + "."
+}
+
+/** „Моите правила“: рискът и стоповете — на едно място, за всички сметки. */
+@Composable
+fun MyRulesPanel(state: UiState, vm: MainViewModel) {
+    val s = state.settings
+    val own = state.accounts.active.filter { it.riskPct != null }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    Panel(border = if (s.rulesChosen) null else Info) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("⚖️ Моите правила", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Spacer(Modifier.width(6.dp))
+            Pill(if (s.rulesChosen) MyRules.name(s.rules) else "не са избрани", if (s.rulesChosen) Info else Warn)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { editing = !editing }) { Text(if (editing) "Затвори" else "Промени") }
+        }
+        Text(rulesText(s.rules, s.newsGuardMinutes), fontSize = 13.sp, lineHeight = 18.sp)
+        Hint("Важат за всички сметки. Пазачът ги проверява преди „Влязох“ и намалява лота до най-близкия лимит; в prop сметка важи и правилото на фирмата — по-строгото.", Muted)
+        if (own.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Hint("Собствен риск: " + own.joinToString { "${it.name} ${p(it.riskPct)}" }, Info) }
+            TextButton(onClick = { vm.clearOwnRisk() }) { Text("Всички по правилата", fontSize = 12.sp) }
+        }
+        if (!s.rulesChosen && !editing) Hint("Избери „Начинаещ“ или „Опитен“ с „Промени“ (или от „Първи стъпки“ в „Сигнали“).", Warn)
+        if (editing) RulesForm(s.rules, s.newsGuardMinutes, vm) { editing = false }
+    }
+}
+
+private fun <T : Comparable<T>> opts(values: List<T>, current: T): List<T> = (values + current).distinct().sorted()
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel) {
-    val st = remember(a, state.trades, state.prices, state.now / 60) { Prop.status(a, state.trades, state.prices.quotes, state.now) }
+private fun <T> RuleRow(label: String, values: List<T>, selected: T, text: (T) -> String, why: String, example: String = "", onSelect: (T) -> Unit) {
+    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Why(label, why, example)
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { for (v in values) FilterChip(v == selected, { onSelect(v) }, label = { Text(text(v), fontSize = 12.sp) }) }
+}
+
+/** Редакторът на „Моите правила“: готовите (Начинаещ / Опитен) или свои числа; всяко с „?“ и пример. */
+@Composable
+private fun RulesForm(start: MyRules, startNews: Int, vm: MainViewModel, onDone: () -> Unit) {
+    var risk by rememberSaveable { mutableStateOf(start.riskPct) }
+    var losses by rememberSaveable { mutableStateOf(start.dayLosses) }
+    var day by rememberSaveable { mutableStateOf(start.dayPct) }
+    var week by rememberSaveable { mutableStateOf(start.weekPct) }
+    var open by rememberSaveable { mutableStateOf(start.openPct) }
+    var currency by rememberSaveable { mutableStateOf(start.currencyPct) }
+    var dd by rememberSaveable { mutableStateOf(start.drawdownPct) }
+    var needStop by rememberSaveable { mutableStateOf(start.needStop) }
+    var news by rememberSaveable { mutableStateOf(startNews) }
+    val edited = MyRules(risk, losses, day, week, open, currency, dd, needStop)
+    fun use(r: MyRules) { risk = r.riskPct; losses = r.dayLosses; day = r.dayPct; week = r.weekPct; open = r.openPct; currency = r.currencyPct; dd = r.drawdownPct; needStop = r.needStop }
+    fun off(v: Double, f: (Double) -> String) = if (v == 0.0) "без" else f(v)
+    InlineForm("Промени правилата",
+        content = {
+            Column {
+                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(edited == MyRules.BEGINNER, { use(MyRules.BEGINNER) }, label = { Text("Начинаещ") })
+                    FilterChip(edited == MyRules.EXPERIENCED, { use(MyRules.EXPERIENCED) }, label = { Text("Опитен") })
+                }
+                Hint("Начинаещ: риск 0,5% на сделка, спираш след 2 губещи или при −1,5% за деня, −4% за седмицата, само със стоп. Опитен: риск 1%, след 3 губещи или −3% за деня, −6% за седмицата. Или избери свои числа отдолу.")
+                RuleRow("Риск на сделка", opts(listOf(0.25, 0.5, 1.0, 2.0), risk), risk, { p(it) },
+                    "Колко губиш, ако стопът се удари. Лотът се смята така, че загубата до стопа да е точно толкова. При prop сметка — % от началния размер; при другите — от баланса. Професионалистите рядко рискуват над 1% на сделка: 10 загуби подред (случва се) при 2% са −18%, при 0,5% — около −5%.",
+                    "Сметка 5 000 $, риск 0,5% = 25 $. Стоп 20 пипса на EUR/USD (1 пипс = 10 $ на 1 лот) → 25 ÷ 200 = 0,12 лота.") { risk = it }
+                RuleRow("Спри след губещи сделки за деня", opts(listOf(0, 1, 2, 3, 4), losses), losses, { if (it == 0) "без" else "$it" },
+                    "След толкова губещи сделки за деня пазачът казва „Не днес“ до утре. Един сигнал в няколко сметки се брои като една загуба. Лошият ден обикновено става по-лош, ако продължиш — особено с желание „да си върнеш“.",
+                    "Правило 2: губиш сутрин на EUR/USD и следобед на златото → до края на деня изречението при сигналите е „Не днес“.") { losses = it }
+                RuleRow("Дневен стоп", opts(listOf(0.0, 1.0, 1.5, 2.0, 3.0), day), day, { off(it) { v -> "−" + p(v) } },
+                    "Ако за деня сметката е на минус толкова (затворените плюс отворените сделки), спираш до утре. Лотът на всяка нова сделка се намалява така, че дори всички отворени сделки да ударят стопа, да не минеш този стоп. При prop — % от размера; при другите — от баланса в началото на деня.",
+                    "Сметка 5 000 $, стоп 1,5% = 75 $. Днес си на −50 $ → следващата сделка може да рискува най-много 25 $.") { day = it }
+                RuleRow("Седмичен стоп", opts(listOf(0.0, 3.0, 4.0, 6.0, 8.0), week), week, { off(it) { v -> "−" + p(v) } },
+                    "Същото за седмицата (от понеделник). Пази от седмица, в която всеки ден е „само малко“ на минус.",
+                    "Сметка 5 000 $, стоп 4% = 200 $. До сряда си на −180 $ → рискът е до 20 $; при −200 $ — „Не тази седмица“ до понеделник.") { week = it }
+                RuleRow("Общ риск в отворени сделки", opts(listOf(0.0, 1.5, 2.0, 3.0, 4.0), open), open, { off(it) { v -> "до " + p(v) } },
+                    "Сборът от загубите, ако всички отворени сделки ударят стопа. Пази от много сделки наведнъж, които падат заедно — например при изненадваща новина.",
+                    "Правило 2% при 5 000 $ = 100 $. Имаш 2 отворени сделки по 25 $ риск → следващата може до 50 $.") { open = it }
+                RuleRow("Риск в една валута", opts(listOf(0.0, 1.0, 1.5, 2.0, 3.0), currency), currency, { off(it) { v -> "до " + p(v) } },
+                    "Колко губиш, ако една валута (напр. USD) поскъпне или поевтинее спрямо всички. Покупка на EUR/USD и покупка на GBP/USD са почти една и съща сделка срещу долара.",
+                    "Правило 1,5% при 5 000 $ = 75 $. Купил си EUR/USD с риск 50 $ → покупка на GBP/USD може да рискува до 25 $.") { currency = it }
+                RuleRow("Рискът наполовина при спад от върха", opts(listOf(0.0, 5.0, 8.0, 10.0), dd), dd, { off(it) { v -> p(v) } },
+                    "Ако сметката падне толкова под най-високия си баланс, рискът на сделка става наполовина. Пълният се връща, когато спадът намалее наполовина. Тегленията и ръчните поправки на баланса не се броят за спад.",
+                    "Връх 10 000 $, правило 5%: под 9 500 $ рискът става наполовина (0,5% → 0,25%); над 9 750 $ отново е 0,5%.") { dd = it }
+                RuleRow("Всяка сделка със стоп", listOf(true, false), needStop, { if (it) "задължително" else "само предупреждение" },
+                    "Задължително: без стоп „Влязох“ казва „не“ и сделката се брои извън правилата. Само предупреждение: лотът се въвежда ръчно, защото без стоп не може да се сметне.") { needStop = it }
+                RuleRow("Пауза около важни новини", opts(listOf(0, 5, 15, 30), news), news, { if (it == 0) "без" else "±$it мин" },
+                    "Без нови сделки толкова минути преди и след важна (червена) новина за валутите на инструмента: тогава цената скача и стоповете се удрят случайно. Правилата на prop фирмите за новини се проверяват отделно.",
+                    "Пауза ±15 мин, доклад за заетостта в САЩ в 15:30 → от 15:15 до 15:45 изречението при сигналите с USD е „Изчакай“.") { news = it }
+                Hint("Отделен риск за една сметка (напр. по-малко в prop) — „Още“ в картата ѝ.", Muted)
+            }
+        },
+        confirm = { Button(onClick = { vm.saveRules(edited, news); onDone() }) { Text("Запази") } },
+        dismiss = { TextButton(onClick = onDone) { Text("Отказ") } })
+}
+
+// ——— Пътят и резултатите ———
+
+/** „Пътят“ (хартия → малко → нормално → професионално) и резултатите: по правилата ли търгуваш и ти срещу плана на стратегиите. */
+@Composable
+fun PathPanel(state: UiState) {
+    val book = state.trades
+    val path = remember(book, state.settings.rules) { Coach.path(book, state.settings.rules) }
+    val step = Coach.current(path)
+    var open by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("🧭 Пътят · стъпка ${step.n} от ${path.size}: ${step.name}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { open = !open }) { Text(if (open) "По-малко" else "Резултати") }
+        }
+        Hint(step.goal)
+        if (step.need > 0) {
+            Text(step.progress, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
+            LinearProgressIndicator(progress = { (step.count.toFloat() / step.need).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 3.dp), color = Info,
+                drawStopIndicator = {})
+        }
+        if (open) {
+            Column(Modifier.padding(top = 8.dp)) {
+                for (s in path) Hint((if (s.done) "✓ " else if (s.n == step.n) "● " else "○ ") + "${s.n}. ${s.name}" + when {
+                    s.done -> ""
+                    s.optional -> " — по избор при риск 1% („Опитен“)"
+                    s.progress.isNotEmpty() -> " — ${s.progress}"
+                    else -> ""
+                }, if (s.done) Buy else if (s.n == step.n) MaterialTheme.colorScheme.onSurface else Muted)
+                Hint("Пътят само насочва — нищо не се заключва. Изпълнена стъпка остава изпълнена.", Muted)
+            }
+            Results(book)
+        }
+    }
+}
+
+/** Резултатите: истинските отделно от хартията, по правилата, ти срещу плана, по стратегия и по инструмент. */
+@Composable
+private fun Results(book: TradeBook) {
+    val real = remember(book) { Coach.decisions(book.closed.filter { !it.paper }) }
+    val paper = remember(book) { Coach.decisions(book.closed.filter { it.paper }) }
+    Text("Резултати", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+    if (real.isEmpty() && paper.isEmpty()) {
+        Hint("Още няма затворени сделки. Отбелязвай „Влязох“ и „Затвори“ — тук ще видиш дали търгуваш по правилата и колко печелиш или губиш спрямо плана на стратегиите.")
+        return
+    }
+    val list = real.ifEmpty { paper }
+    val s = Coach.stats(list)
+    Text((if (real.isEmpty()) "На хартия" else "Истински") + " · ${s.count} " + (if (s.count == 1) "сделка" else "сделки") + " (един сигнал в няколко сметки се брои веднъж)",
+        fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 2.dp))
+    Line("Печеливши", "${s.wins} (${s.winPct}%)")
+    if (s.withR > 0) Line("Общо", Coach.signedR(s.r) + if (s.withR < s.count) " (за ${s.withR})" else "", if (s.r >= 0) Buy else Sell)
+    if (s.withR < s.count) Hint("R (резултатът спрямо риска) се смята само за сделка със стоп: ${s.withR} от ${s.count}.", Muted)
+    Line("По правилата", "${s.byRules} от ${s.count} (${s.rulesPct}%)", if (s.rulesPct >= 90) Buy else Warn)
+    if (s.compared > 0) {
+        Line("Ти · планът на стратегиите", "${Coach.signedR(s.you)} · ${Coach.signedR(s.plan)}" + if (s.compared < s.count) " (за ${s.compared})" else "", if (s.you >= s.plan - 0.5) Buy else Warn)
+        val gap = s.you - s.plan
+        if (gap <= -1) Hint("Изоставаш от плана с ${Speech.r(Math.round(-gap * 10) / 10.0)}R — най-често от ранно затваряне, отдалечен стоп или по-лош вход.", Warn)
+        else if (gap >= 1) Hint("Изпреварваш плана с ${Speech.r(Math.round(gap * 10) / 10.0)}R.", Buy)
+    }
+    val broke = list.mapNotNull { Coach.broken(it) }.groupingBy { if (it.startsWith("лот ")) "по-голям лот" else it }.eachCount()
+    if (broke.isNotEmpty()) Hint("Извън правилата: " + broke.entries.joinToString { "${it.key} ×${it.value}" }, Warn)
+    for ((title, key) in listOf("По стратегия" to { t: MyTrade -> t.strategyName }, "По инструмент" to { t: MyTrade -> t.pairName })) {
+        val by = Coach.by(list, key)
+        if (by.size < 2) continue
+        Text(title, fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 6.dp))
+        for ((name, x) in by.take(5)) Line("$name · ${x.count}", (if (x.withR > 0) Coach.signedR(x.r) else "—") + " · ${x.winPct}% печеливши",
+            if (x.withR == 0) Muted else if (x.r >= 0) Buy else Sell)
+    }
+    if (s.count < 30) Hint("Под 30 сделки резултатът е още до голяма степен случаен — не сменяй стратегия или риск заради него.", Muted)
+    if (real.isNotEmpty() && paper.isNotEmpty()) Coach.stats(paper).let { x -> Hint("На хартия: ${x.count} · печеливши ${x.winPct}% · ${Coach.signedR(x.r)} · по правилата ${x.rulesPct}%", Muted) }
+}
+
+/** Таблото на една сметка: колко остава днес и общо, риск на сделка, цел, дни, теглене, скалиране, риск по валута. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel, main: Boolean = false, many: Boolean = false) {
+    val my = state.settings.rules
+    val st = remember(a, state.trades, state.prices, state.now / 60, my) { Prop.status(a, state.trades, state.prices.quotes, state.now, my) }
     val cur = a.currency
     val r = a.rules
     var page by rememberSaveable(a.id + "p") { mutableStateOf("") }
@@ -199,31 +392,63 @@ fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel) {
     fun toggle(name: String) { page = if (page == name) "" else name }
     Panel(border = stateColor(st.state)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(a.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1)
+            Text((if (main && many) "★ " else "") + a.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1)
             Pill(stateText(st.state), stateColor(st.state))
         }
-        Hint(listOfNotNull(r?.let { "${it.firmName} · ${it.name}" } ?: "Лична сметка", m(a.size, cur), a.stageName(), a.platform.takeIf { it.isNotBlank() }).joinToString(" · "))
+        // Вид · размер (prop) или начален баланс; „Лична сметка“ не се повтаря, ако това е и името.
+        Hint(listOfNotNull(r?.let { "${it.firmName} · ${it.name}" } ?: if (a.paper) "📝 На хартия — без истински пари" else "Лична сметка".takeIf { it != a.name },
+            if (a.prop) m(a.size, cur) else "начален баланс ${m(a.size, cur)}",
+            a.stageName().takeIf { a.prop }, a.platform.takeIf { it.isNotBlank() }).joinToString(" · "))
         for (n in st.notes.take(2)) Hint(n, if (st.state == "breach") Sell else Warn)
-        st.personalStop?.let { Hint("✋ $it", Warn) }
+        st.personalStop?.let { Hint("✋ ${it.text}", Warn) }
 
-        if (st.dailySafe != null || st.maxSafe != null) {
+        val dayBase = if (a.prop) a.size else st.dayStartBalance
+        if (st.dailySafe != null || st.maxSafe != null || st.weekSafe != null) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                st.dailySafe?.let { Big(if (a.prop) "Днес можеш да загубиш още" else "До личния дневен стоп", m(maxOf(0.0, it), cur), if (it <= 0) Sell else if (it < (st.dailyLimit ?: 0.0) * 0.3) Warn else Buy, Modifier.weight(1f)) }
+                st.dailySafe?.let {
+                    val ref = if (st.dailyMine) dayBase * my.dayPct / 100 else st.dailyLimit ?: 0.0
+                    Big(if (st.dailyMine) "До дневния ти стоп" else "Днес можеш да загубиш още", m(maxOf(0.0, it), cur), if (it <= 0) Sell else if (it < ref * 0.3) Warn else Buy, Modifier.weight(1f))
+                }
                 st.maxSafe?.let { Big("Общо до дъното", m(maxOf(0.0, it), cur), if (it <= 0) Sell else Buy, Modifier.weight(1f)) }
+                    ?: st.weekSafe?.let { Big("До седмичния ти стоп", m(maxOf(0.0, it), cur), if (it <= 0) Sell else Buy, Modifier.weight(1f)) }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Hint("С резерв ${p(a.bufferPct)} и ако всички отворени сделки ударят стоп." + if (st.dailyApprox) " Дневното дъно е приблизително." else "", Muted) }
-                Why("Колко мога да загубя", "Сумата е колко още може да падне equity, преди да стигнеш дъното, минус резерва (${p(a.bufferPct)} от лимита) и минус загубата, ако всички отворени сделки ударят стопа. Спредът, комисионите и плъзгането не се знаят предварително — резервът е за тях.",
-                    st.dailyLimit?.let { "Дневен лимит ${m(it, cur)}, резерв ${p(a.bufferPct)} = ${m(it * a.bufferPct / 100, cur)}. Днес си на ${m(st.today, cur)}, отворените сделки рискуват ${m(st.openRisk, cur)}. Остават ${m(st.dailySafe, cur)}." } ?: "")
+                Box(Modifier.weight(1f)) {
+                    Hint((if (a.prop) "С резерв ${p(a.bufferPct)} от лимитите на фирмата и ако" else "Ако") + " всички отворени сделки ударят стоп." + if (st.dailyApprox) " Дневното дъно е приблизително." else "", Muted)
+                }
+                // Примерът е с числата на сметката и се събира: стоп − затворените днес − загубата, ако отворените ударят стопа.
+                // (Когато фирмата мери от най-високото ниво за деня, сборът е друг — тогава само „Остават“.)
+                fun sm(v: Double) = (if (v > 0.005) "+" else "") + m(v, cur)
+                val closedToday = st.balance - st.dayStartBalance
+                val atStops = st.afterStops - st.balance
+                fun today(start: Double) = if (st.dailySafe?.let { kotlin.math.abs(it - (start + closedToday + atStops)) < 1.0 } == true)
+                    "Днес затворени: ${sm(closedToday)}; ако отворените ударят стопа: ${sm(atStops)}. Остават ${m(st.dailySafe, cur)}." else "Остават ${m(st.dailySafe, cur)}."
+                if (a.prop) Why("Колко мога да загубя", "Колко още може да падне сметката, преди да стигнеш по-близкото от двете: дневния лимит на фирмата (минус резерв ${p(a.bufferPct)} за спреда, комисионите и плъзгането) и дневния ти стоп от „Моите правила“ (−${p(my.dayPct)} от размера). Отворените сделки се смятат, все едно са ударили стопа. „Общо до дъното“ — същото за максималната загуба.",
+                    st.dailyLimit?.let { lim ->
+                        val mine = a.size * my.dayPct / 100
+                        val firm = lim * (1 - a.bufferPct / 100)
+                        (if (st.dailyMine) "Дневният ти стоп ${m(mine, cur)} е по-близо от лимита на фирмата (${m(lim, cur)}, с резерв ${m(firm, cur)}). "
+                            else "Лимитът на фирмата ${m(lim, cur)} с резерв ${p(a.bufferPct)} е ${m(firm, cur)}" + (if (my.dayPct > 0) " — по-близо от дневния ти стоп (${m(mine, cur)}). " else ". ")) +
+                            today(if (st.dailyMine) mine else firm)
+                    } ?: "")
+                else Why("Колко мога да загубя", "Колко още може да падне сметката днес до дневния ти стоп от „Моите правила“ (−${p(my.dayPct)} от баланса в началото на деня), ако всички отворени сделки ударят стопа. Вдясно — същото за седмицата (−${p(my.weekPct)} от баланса в понеделник).",
+                    "Баланс в началото на деня ${m(st.dayStartBalance, cur)}, стоп −${p(my.dayPct)} = ${m(st.dayStartBalance * my.dayPct / 100, cur)}. " + today(st.dayStartBalance * my.dayPct / 100))
             }
         }
+        val base = if (a.prop) a.size else st.balance
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Риск на сделка: ${m(base * st.riskPct / 100, cur)} (${p(st.riskPct)})", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (st.halved) Warn else MaterialTheme.colorScheme.onSurface)
+            Text(if (a.riskPct != null) " · собствен за сметката" else " · по правилата", fontSize = 12.sp, color = Muted)
+        }
+        if (st.halved) Hint("Наполовина: сметката е ${p(st.drawdownPct)} под върха ${m(st.peak, cur)}. Пълният риск се връща при спад до ${p(my.drawdownPct / 2)}.", Warn)
         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Stat("Баланс", m(st.balance, cur), width = 110.dp)
             Stat("Equity", st.equity?.let { m(it, cur) } ?: "—", width = 110.dp)
             Stat("Днес", m(st.today, cur), if (st.today >= 0) Buy else Sell, width = 100.dp)
-            Stat("Отворен риск", m(st.openRisk, cur), if (st.openRisk > 0) Warn else MaterialTheme.colorScheme.onSurface, width = 100.dp)
+            Stat("Седмица", m(st.week, cur), if (st.week >= 0) Buy else Sell, width = 110.dp)
+            Stat("Отворен риск", m(st.openRisk, cur), if (st.openRisk > 0) Warn else MaterialTheme.colorScheme.onSurface, width = 110.dp)
         }
-        if (st.dailyFloor != null) Hint("Дневно дъно ${m(st.dailyFloor, cur)}" + (if (st.dailyFloorManual) " (от таблото)" else "") + " · нулиране ${MarketTime.label(st.resetAt, state.now)}" +
+        if (st.dailyFloor != null && a.prop) Hint("Дневно дъно ${m(st.dailyFloor, cur)}" + (if (st.dailyFloorManual) " (от таблото)" else "") + " · нулиране ${MarketTime.label(st.resetAt, state.now)}" +
             (st.maxFloor?.let { " · максимално дъно ${m(it, cur)}" } ?: ""))
 
         st.target?.let { target ->
@@ -260,18 +485,20 @@ fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel) {
             val days = ((at - state.now) / 86_400).toInt()
             Hint("Неактивност: нова сделка до ${MarketTime.label(at, state.now)} ($days дни)", if (days <= 5) Warn else Muted)
         }
-        val mine = state.trades.open.filter { it.account == a.id && !it.paper }
+        val mine = state.trades.open.filter { it.account == a.id && it.paper == a.paper }
         if (mine.isNotEmpty()) {
             Text("Риск по валута, ако всички ударят стоп", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 6.dp))
-            for (e in Prop.exposure(mine, state.prices.quotes, a.size).take(3)) Hint(Prop.exposureText(e, cur), if (maxOf(e.risesPct ?: 0.0, e.fallsPct ?: 0.0) >= (r?.daily(a.size) ?: 2.0) * 0.6) Warn else MaterialTheme.colorScheme.onSurfaceVariant)
+            val warnAt = my.currencyPct.takeIf { it > 0 } ?: ((r?.daily(a.size) ?: 2.0) * 0.6)
+            for (e in Prop.exposure(mine, state.prices.quotes, base).take(3)) Hint(Prop.exposureText(e, cur), if (maxOf(e.risesPct ?: 0.0, e.fallsPct ?: 0.0) >= warnAt) Warn else MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (r != null) OutlinedButton(onClick = { toggle("rules") }) { Text("📋 Правила") }
-            OutlinedButton(onClick = { toggle("sync") }) { Text("🔄 Синхронизирай") }
+            if (!a.paper) OutlinedButton(onClick = { toggle("sync") }) { Text("🔄 Синхронизирай") }
             if (r != null && !a.funded) Button(onClick = { confirmPass = true }) { Text("✅ Минах фаза") }
             if (r != null && a.funded) OutlinedButton(onClick = { toggle("payout") }) { Text("💸 Теглене") }
             if (r != null && a.funded && r.scaling.kind != "none") OutlinedButton(onClick = { toggle("scale") }) { Text("📈 Скалирах") }
+            if (many && !main) TextButton(onClick = { vm.setMain(a.id) }) { Text("☆ Основна") }
             TextButton(onClick = { toggle("more") }) { Text("⋯ Още") }
         }
         when (page) {
@@ -279,7 +506,7 @@ fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel) {
             "sync" -> SyncForm(a, st, vm) { page = "" }
             "payout" -> PayoutForm(a, st, vm) { page = "" }
             "scale" -> ScaleForm(a, st, vm) { page = "" }
-            "more" -> MoreForm(a, vm) { page = "" }
+            "more" -> MoreForm(a, my, vm) { page = "" }
         }
     }
     if (confirmPass) AlertDialog(onDismissRequest = { confirmPass = false },
@@ -354,38 +581,36 @@ private fun ScaleForm(a: PropAccount, st: PropStatus, vm: MainViewModel, onDone:
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MoreForm(a: PropAccount, vm: MainViewModel, onDone: () -> Unit) {
+private fun MoreForm(a: PropAccount, my: MyRules, vm: MainViewModel, onDone: () -> Unit) {
     var name by rememberSaveable(a.id + "mn") { mutableStateOf(a.name) }
     var risk by rememberSaveable(a.id + "mr") { mutableStateOf(a.riskPct) }
     var buffer by rememberSaveable(a.id + "mb") { mutableStateOf(a.bufferPct) }
-    var losses by rememberSaveable(a.id + "ml") { mutableStateOf(a.stopLosses) }
-    var dayPct by rememberSaveable(a.id + "md") { mutableStateOf(a.stopDayPct) }
     var fee by rememberSaveable(a.id + "mf") { mutableStateOf(num(a.fee)) }
     var extra by rememberSaveable(a.id + "mx") { mutableStateOf(num(a.extraFees)) }
     var refunded by rememberSaveable(a.id + "mrf") { mutableStateOf(num(a.refunded)) }
     var option by rememberSaveable(a.id + "mo") { mutableStateOf(a.payoutOption) }
     var platform by rememberSaveable(a.id + "mp") { mutableStateOf(a.platform) }
     var ask by rememberSaveable(a.id + "ma") { mutableStateOf("") }
+    val risks = listOf(null, 0.25, 0.5, 1.0, 2.0).let { l -> if (a.riskPct == null || a.riskPct in l) l else l + a.riskPct }
     InlineForm("Настройки на сметката",
         content = {
             Column {
                 OutlinedTextField(name, { name = it.take(40) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Име", fontSize = 12.sp) })
-                ChipRow("Риск на сделка", listOf(0.25, 0.5, 1.0, 2.0), risk, { p(it) }) { risk = it }
-                ChipRow("Резерв от лимитите", listOf(10.0, 15.0, 20.0, 30.0), buffer, { p(it) }) { buffer = it }
-                ChipRow("Личен стоп: губещи сделки за деня", listOf(0, 2, 3), losses, { if (it == 0) "без" else "$it" }) { losses = it }
-                ChipRow("Личен стоп: дневна загуба", listOf(0.0, 1.0, 2.0, 3.0), dayPct, { if (it == 0.0) "без" else "−" + p(it) }) { dayPct = it }
+                ChipRow("Риск на сделка", risks, risk, { if (it == null) "по правилата (${p(my.riskPct)})" else p(it) }) { risk = it }
+                Hint("„По правилата“ — от „Моите правила“; число — само за тази сметка (напр. по-малко в prop сметка). Дневният и седмичният стоп са общи.", Muted)
+                if (a.prop) ChipRow("Резерв от лимитите на фирмата", listOf(10.0, 15.0, 20.0, 30.0), buffer, { p(it) }) { buffer = it }
                 a.rules?.payoutOptions?.takeIf { it.size > 1 }?.let { opts ->
                     Text("Начин на теглене", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { for (o in opts) FilterChip(option == o.id, { option = o.id }, label = { Text("${o.name} · ${p(o.split)}", fontSize = 12.sp) }) }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (a.prop) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     NumberField("Такса", fee, Modifier.weight(1f)) { fee = it }
                     NumberField("Други такси", extra, Modifier.weight(1f)) { extra = it }
                     NumberField("Върнати", refunded, Modifier.weight(1f)) { refunded = it }
                 }
-                OutlinedTextField(platform, { platform = it.take(30) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Платформа (MT5, cTrader…)", fontSize = 12.sp) })
+                if (!a.paper) OutlinedTextField(platform, { platform = it.take(30) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Платформа (MT5, cTrader…)", fontSize = 12.sp) })
                 FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { ask = "fail" }) { Text("Загубих сметката", color = Sell) }
+                    if (a.prop) TextButton(onClick = { ask = "fail" }) { Text("Загубих сметката", color = Sell) }
                     TextButton(onClick = { ask = "close" }) { Text("Приключи") }
                     TextButton(onClick = { ask = "delete" }) { Text("Изтрий", color = Muted) }
                 }
@@ -397,7 +622,7 @@ private fun MoreForm(a: PropAccount, vm: MainViewModel, onDone: () -> Unit) {
         },
         confirm = {
             Button(onClick = {
-                vm.saveAccount(a.copy(name = name.ifBlank { a.name }, riskPct = risk, bufferPct = buffer, stopLosses = losses, stopDayPct = dayPct, fee = parse(fee) ?: a.fee,
+                vm.saveAccount(a.copy(name = name.ifBlank { a.name }, riskPct = risk, bufferPct = buffer, fee = parse(fee) ?: a.fee,
                     extraFees = parse(extra) ?: a.extraFees, refunded = parse(refunded) ?: a.refunded, payoutOption = option, platform = platform.trim()))
                 onDone()
             }) { Text("Запази") }
@@ -545,36 +770,35 @@ internal fun RulesEditor(r: PropRules, title: String, onDismiss: (() -> Unit)?, 
 
 // ——— Добавяне ———
 
+/** Нова сметка: prop (по шаблон на фирмата), лична или на хартия. Рискът и стоповете идват от „Моите правила“. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AddAccountForm(state: UiState, vm: MainViewModel, onDone: () -> Unit) {
-    var kind by rememberSaveable { mutableStateOf("prop") }
+fun AddAccountForm(state: UiState, vm: MainViewModel, kind: String, onKind: (String) -> Unit, onDone: () -> Unit) {
     var firm by rememberSaveable { mutableStateOf(PropFirms.FTMO) }
     var program by rememberSaveable { mutableStateOf(PropFirms.byFirm(PropFirms.FTMO).first().program) }
     var customName by rememberSaveable { mutableStateOf("") }
-    var size by rememberSaveable { mutableStateOf("") }
+    var size by rememberSaveable { mutableStateOf(if (kind == "paper") "10000" else "") }
     var stage by rememberSaveable { mutableStateOf(1) }
     var name by rememberSaveable { mutableStateOf("") }
     var cur by rememberSaveable { mutableStateOf("USD") }
     var bought by rememberSaveable { mutableStateOf(LocalDate.now(MarketTime.SOFIA).format(DATE)) }
     var fee by rememberSaveable { mutableStateOf("") }
     var option by rememberSaveable { mutableStateOf("") }
-    var risk by rememberSaveable { mutableStateOf(0.5) }
-    var losses by rememberSaveable { mutableStateOf(0) }
-    var dayPct by rememberSaveable { mutableStateOf(0.0) }
     var current by rememberSaveable { mutableStateOf("") }
     var custom by remember { mutableStateOf<PropRules?>(null) }
     val template = if (firm == PropFirms.CUSTOM) PropFirms.custom(customName) else PropFirms.get(program) ?: PropFirms.ALL.first()
     val rules = if (firm == PropFirms.CUSTOM) (custom ?: template).copy(firmName = customName.ifBlank { "Друга фирма" }) else template
     val sz = parse(size)
     val date = runCatching { LocalDate.parse(bought.trim(), DATE) }.getOrNull()
-    InlineForm(if (kind == "prop") "Нова prop сметка" else "Нова лична сметка",
+    InlineForm(when (kind) { "prop" -> "Нова prop сметка"; "paper" -> "Нова сметка на хартия"; else -> "Нова лична сметка" },
         content = {
             Column {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(kind == "prop", { kind = "prop"; risk = 0.5 }, label = { Text("Prop фирма") })
-                    FilterChip(kind == "personal", { kind = "personal"; risk = 1.0 }, label = { Text("Лична сметка") })
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(kind == "prop", { onKind("prop") }, label = { Text("Prop фирма") })
+                    FilterChip(kind == "personal", { onKind("personal") }, label = { Text("Лична сметка") })
+                    FilterChip(kind == "paper", { onKind("paper"); if (size.isBlank()) size = "10000" }, label = { Text("📝 На хартия") })
                 }
+                if (kind == "paper") Hint("Упражнение без истински пари: сделките се следят като истински и минават през „Моите правила“, но не влизат в истинските сметки и резултати. Първата стъпка от „Пътят“ — 20 сделки на хартия.", Info)
                 if (kind == "prop") {
                     Text("Фирма", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -617,48 +841,56 @@ fun AddAccountForm(state: UiState, vm: MainViewModel, onDone: () -> Unit) {
                     }
                     Hint("Датата на покупката решава кое правило важи, когато фирмата го промени (напр. постоянството при FTMO).")
                 } else {
-                    NumberField("Начален баланс", size, Modifier.fillMaxWidth()) { size = it }
+                    NumberField(if (kind == "paper") "Начален баланс (въображаем)" else "Начален баланс", size, Modifier.fillMaxWidth().padding(top = 6.dp)) { size = it }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(name, { name = it.take(40) }, Modifier.weight(1f), singleLine = true, label = { Text("Име (по желание)", fontSize = 12.sp) })
                     for (c in Risk.CURRENCIES) FilterChip(cur == c, { cur = c }, label = { Text(c) })
                 }
-                ChipRow("Риск на сделка (" + (if (kind == "prop") "от размера" else "от баланса") + ")", listOf(0.25, 0.5, 1.0, 2.0), risk, { p(it) }) { risk = it }
-                ChipRow("Личен стоп: губещи сделки за деня", listOf(0, 2, 3), losses, { if (it == 0) "без" else "$it" }) { losses = it }
-                ChipRow("Личен стоп: дневна загуба", listOf(0.0, 1.0, 2.0, 3.0), dayPct, { if (it == 0.0) "без" else "−" + p(it) }) { dayPct = it }
-                NumberField("Текущ баланс, ако сметката вече търгува (по желание)", current, Modifier.fillMaxWidth()) { current = it }
-                Hint("Сделките преди днес не са в приложението — с текущия баланс сметката започва от правилното място.")
+                if (kind != "paper") {
+                    NumberField("Текущ баланс, ако сметката вече търгува (по желание)", current, Modifier.fillMaxWidth()) { current = it }
+                    Hint("Сделките преди днес не са в приложението — с текущия баланс сметката започва от правилното място.")
+                }
+                Hint("Рискът на сделка и стоповете са по „Моите правила“ (${p(state.settings.rules.riskPct)} на сделка). Отделен риск само за тази сметка — после от „Още“.", Muted)
             }
         },
         confirm = {
             Button(onClick = {
                 val now = nowSeconds()
                 val boughtAt = (date ?: LocalDate.now(MarketTime.SOFIA)).atTime(12, 0).atZone(MarketTime.SOFIA).toEpochSecond().coerceAtMost(now)
-                var acc = Prop.create("acc-$now-${(1000..9999).random()}", name.trim(), if (kind == "prop") rules else null, sz!!, cur, if (kind == "prop") stage else 0,
-                    if (kind == "prop") boughtAt else now, parse(fee) ?: 0.0, option, now, risk).copy(stopLosses = losses, stopDayPct = dayPct)
-                parse(current)?.let { acc = Prop.sync(acc, TradeBook(), it, now) }
+                val prop = kind == "prop"
+                var acc = Prop.create("acc-$now-${(1000..9999).random()}", name.trim(), if (prop) rules else null, sz!!, cur, if (prop) stage else 0,
+                    if (prop) boughtAt else now, if (prop) parse(fee) ?: 0.0 else 0.0, if (prop) option else "", now, paper = kind == "paper")
+                if (kind != "paper") parse(current)?.let { acc = Prop.sync(acc, TradeBook(), it, now) }
                 vm.addAccount(acc)
                 onDone()
-            }, enabled = sz != null && sz > 0 && (kind == "personal" || date != null) && (firm != PropFirms.CUSTOM || customName.isNotBlank() || kind == "personal")) { Text("Добави") }
+            }, enabled = sz != null && sz > 0 && (kind != "prop" || (date != null && (firm != PropFirms.CUSTOM || customName.isNotBlank())))) { Text("Добави") }
         },
         dismiss = { TextButton(onClick = onDone) { Text("Отказ") } })
 }
 
-/** Лот по сметки за сигнал (в разгънатия сигнал): колко за всяка сметка и дали пазачът спира. */
+/** Лот по сметки за сигнал (в „Подробно“): колко за всяка сметка и дали пазачът спира. Основната е първа. */
 @Composable
 fun AccountLots(pair: String, dir: Int, entry: Double?, stop: Double?, state: UiState) {
-    val accounts = state.accounts.active
+    val main = state.accounts.main
+    val accounts = state.accounts.active.sortedBy { if (it.id == main?.id) 0 else 1 }
     if (accounts.isEmpty() || entry == null || dir == 0) return
     Column(Modifier.padding(top = 6.dp)) {
         Text("Лот по сметки", fontSize = 12.sp, color = Muted)
         for (a in accounts) {
-            val st = Prop.status(a, state.trades, state.prices.quotes, state.now)
-            val g = Prop.guard(st, pair, dir, entry, stop, state.now, state.calendar.events, state.prices.quotes, book = state.trades)
-            val stopIssue = g.issues.firstOrNull { it.level == "stop" }
+            val st = Prop.status(a, state.trades, state.prices.quotes, state.now, state.settings.rules)
+            val g = Prop.guard(st, pair, dir, entry, stop, state.now, state.calendar.events, state.prices.quotes, state.settings.newsGuardMinutes, book = state.trades)
+            // Пауза за новина: лотът е за след нея, а причината вече е в изречението горе — не се повтаря за всяка сметка.
+            val stopIssue = g.issues.firstOrNull { it.level == "stop" }?.takeIf { !g.newsOnly }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(a.name, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                if (stopIssue != null) Text("⛔ не", color = Sell, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                else Text("${num(g.lots)} лота · ${m(g.sizing?.actualRisk, a.currency)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (g.issues.any { it.level == "warn" }) Warn else Buy)
+                Text((if (a.id == main?.id && accounts.size > 1) "★ " else "") + (if (a.paper) "📝 " else "") + a.name, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                when {
+                    stopIssue != null -> Text("⛔ не", color = Sell, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    g.newsOnly && g.ruleLots > 0 -> Text("⏳ ${num(g.ruleLots)} лота след новината", color = Warn, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    g.newsOnly -> Text("⏳ след новината", color = Warn, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    else -> Text("${num(g.lots)} лота · ${m(g.sizing?.actualRisk, a.currency)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (g.issues.any { it.level == "warn" }) Warn else Buy)
+                }
             }
             (stopIssue ?: g.issues.firstOrNull { it.level == "warn" })?.let { Hint(it.text, if (it.level == "stop") Sell else Warn) }
         }

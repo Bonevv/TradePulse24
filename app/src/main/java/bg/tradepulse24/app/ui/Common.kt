@@ -14,14 +14,17 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import bg.tradepulse24.engine.Speech
 import java.math.BigDecimal
@@ -48,8 +51,23 @@ private val Colors = darkColorScheme(
     outline = Color(0xFF34425C), outlineVariant = Color(0xFF26324A), error = Sell,
 )
 
+/**
+ * Междуредието следва шрифта (em, не sp): текст с по-малък fontSize не наследява 24sp на bodyLarge —
+ * иначе при пренасяне на нов ред остават големи празнини.
+ */
+private fun TextStyle.rel(k: Float = lineHeight.value / fontSize.value) = copy(lineHeight = k.em)
+private val Type = Typography().let { t ->
+    t.copy(
+        displayLarge = t.displayLarge.rel(), displayMedium = t.displayMedium.rel(), displaySmall = t.displaySmall.rel(),
+        headlineLarge = t.headlineLarge.rel(), headlineMedium = t.headlineMedium.rel(), headlineSmall = t.headlineSmall.rel(),
+        titleLarge = t.titleLarge.rel(), titleMedium = t.titleMedium.rel(), titleSmall = t.titleSmall.rel(),
+        bodyLarge = t.bodyLarge.rel(1.4f), bodyMedium = t.bodyMedium.rel(), bodySmall = t.bodySmall.rel(),
+        labelLarge = t.labelLarge.rel(), labelMedium = t.labelMedium.rel(), labelSmall = t.labelSmall.rel(),
+    )
+}
+
 @Composable
-fun TpTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = Colors, content = content)
+fun TpTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = Colors, typography = Type, content = content)
 
 fun dirColor(dir: Int): Color = when { dir > 0 -> Buy; dir < 0 -> Sell; else -> Warn }
 fun dirText(dir: Int): String = when { dir > 0 -> "КУПУВА"; dir < 0 -> "ПРОДАВА"; else -> "ДВЕ ПОСОКИ" }

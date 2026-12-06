@@ -41,6 +41,8 @@ data class CycleState(
     val lastRun: Long = 0,
     val errors: List<String> = emptyList(),
     val log: List<Announcement> = emptyList(),
+    /** Казаните уроци от вечерния преглед — всеки се казва веднъж (не се чистят като announced). */
+    val lessons: Set<String> = emptySet(),
 )
 
 data class CycleReport(val prices: UpdateReport?, val signals: Int, val announcements: List<Announcement>, val errors: List<String>)
@@ -92,12 +94,13 @@ class Cycle(
 ) {
     companion object { val LOCK = Mutex() }
 
-    private val settings = files.settings()
+    private var settings = files.settings()
     private val ai by lazy { aiClient(http, keys, files, settings, sleep) }
 
     suspend fun run(now: Long, force: Boolean = false): CycleReport = LOCK.withLock { withContext(Dispatchers.IO) { runLocked(now, force) } }
 
     private suspend fun runLocked(now: Long, force: Boolean): CycleReport {
+        if (Migrate.run(files, now)) settings = files.settings()
         var state = files.cycleState()
         val errors = ArrayList<String>()
         val out = ArrayList<Announcement>()
@@ -136,8 +139,11 @@ class Cycle(
                 errors.addAll(run.errors.take(3))
                 count = run.signals.count { it.current }
                 if (previous != null) {
-                    val quotes = files.store.state().quotes.mapValues { it.value.price }
-                    for ((a, keys) in SignalNews.build(previous.signals, run.signals, now, settings, quotes, files.calendar().events) { state.announced.containsKey(it) }) {
+                    val quotes = files.store.state().quotes
+                    val book = files.accounts()
+                    val trades = files.trades()
+                    val main = book.main?.let { Prop.status(it, trades, quotes, now, settings.rules) }
+                    for ((a, keys) in SignalNews.build(previous.signals, run.signals, now, settings, quotes, files.calendar().events, main, book.active.size > 1, trades) { state.announced.containsKey(it) }) {
                         announce(a)
                         // Всяко събитие от групата се помни поотделно, за да не се повтори в следващ цикъл.
                         state = state.copy(announced = state.announced + keys.associateWith { now })
@@ -151,16 +157,18 @@ class Cycle(
             writeAtomic(files.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now)))
         }
 
-        // 2а. Моите сделки: стоп, цели, изход или нов стоп на стратегията.
+        // 2а. Моите сделки: стоп, цели, изход или нов стоп на стратегията; резултатът на стратегията за „ти срещу плана“.
         val book = files.trades()
-        if (book.open.isNotEmpty()) {
-            val (checked, alerts) = MyTrades.check(book, files.store.state().quotes, files.run()?.signals.orEmpty(), now, settings.voiceOn && settings.speakSignals)
-            if (checked != book) files.saveTrades(checked)
-            alerts.forEach { announce(it) }
-        }
+        val signals = files.run()?.signals.orEmpty()
+        val planned = MyTrades.plan(book, signals)
+        val (checked, alerts) = if (planned.open.isNotEmpty()) MyTrades.check(planned, files.store.state().quotes, signals, now, settings.voiceOn && settings.speakSignals) else planned to emptyList()
+        if (checked != book) files.saveTrades(checked)
+        alerts.forEach { announce(it) }
 
-        // 2б. Моите сметки: лимити, теглене, скалиране, новини, уикенд; equity при нулирането на деня.
+        // 2б. Моите сметки: лимити, „Моите правила“, теглене, скалиране, новини, уикенд; equity при нулирането на деня.
         val accounts = files.accounts()
+        var stopped = false
+        var mainStatus: PropStatus? = null
         if (accounts.active.isNotEmpty()) {
             try {
                 val quotes = files.store.state().quotes
@@ -168,7 +176,9 @@ class Cycle(
                 val events = files.calendar().events
                 val updated = accounts.accounts.map { a ->
                     if (!a.active) return@map a
-                    val st = Prop.status(a, tradesNow, quotes, now)
+                    val st = Prop.status(a, tradesNow, quotes, now, settings.rules)
+                    if (st.personalStop != null && !a.paper) stopped = true
+                    if (a.id == accounts.main?.id) mainStatus = st
                     Prop.reminders(st, events, tradesNow, now, settings.voiceOn && settings.speakProp).forEach { announce(it) }
                     Prop.snapshot(a, st, tradesNow, now)
                 }
@@ -311,9 +321,21 @@ class Cycle(
         if (keys.hasAi && settings.briefAuto && weekday && local.hour in settings.briefHour until settings.briefHour + 4 && state.briefDay != today) {
             val brief = brief(now)
             state = state.copy(briefDay = today)
-            if (brief.error == null) announce(Announcement("brief:$today", "brief", now, "Сутрешен обзор", brief.text, brief.text, settings.voiceOn && settings.briefSpeak, true))
+            // Отдолу — колко може да рискуваш днес по „Моите правила“ в основната сметка.
+            val text = brief.text + (mainStatus?.let { "\n\n" + Coach.morning(it) } ?: "")
+            if (brief.error == null) announce(Announcement("brief:$today", "brief", now, "Сутрешен обзор", text, text, settings.voiceOn && settings.briefSpeak, true))
             else errors.add("Обзор: " + brief.error)
         }
+
+        // 7. Вечерен (след 21:30) и седмичен (неделя от 18:00) преглед по София — само при сделки; урок — най-много един, всеки веднъж.
+        val voice = settings.voiceOn && settings.speakProp
+        if (local.hour * 60 + local.minute >= 21 * 60 + 30) Coach.evening(files.trades(), now, stopped, state.lessons)?.let { r ->
+            if (!state.announced.containsKey(r.key)) {
+                announce(Announcement(r.key, "review", now, r.title, r.body, r.speech, voice, true))
+                r.lesson?.let { state = state.copy(lessons = state.lessons + it) }
+            }
+        }
+        if (local.dayOfWeek == DayOfWeek.SUNDAY && local.hour >= 18) Coach.weekly(files.trades(), now, settings.rules)?.let { r -> announce(Announcement(r.key, "review", now, r.title, r.body, r.speech, voice, true)) }
 
         val log = (out + state.log).take(150)
         state = state.copy(lastRun = now, errors = errors.distinct().take(8), log = log, announced = state.announced.filterValues { it >= now - 10 * 86400 })
@@ -410,27 +432,32 @@ class Assistant(private val files: AppFiles, http: Http, keys: Keys) {
     fun paidToday(now: Long): Int = ai.paidToday(now)
 }
 
-/** Съобщенията за сигналите: събитията се групират по инструмент; към входовете се добавя „може ли още“ и лотът. */
+/** Съобщенията за сигналите: събитията се групират по инструмент; към входовете се добавя изречението „какво да направиш“. */
 object SignalNews {
     fun key(e: SignalEvent) = "sig:${e.signal.id}:" + when (e) { is SignalEvent.StopMoved -> "stop:" + e.to; else -> e.javaClass.simpleName.lowercase() }
 
-    fun extra(sig: Signal, now: Long, settings: Settings, quotes: Map<String, Double>, news: List<CalendarEvent> = emptyList()): String {
-        val advice = if (sig.status == "open") Entry.advice(sig, quotes[sig.pair], now, news, settings.newsGuardMinutes) else null
-        if (advice != null && advice.tone < 0) return advice.headline
-        val entry = if (sig.status == "open") advice?.level ?: sig.fillPrice else sig.orders.firstOrNull()?.entry
-        val stop = if (sig.status == "open") sig.stop ?: sig.stop0 else sig.orders.firstOrNull()?.stop
-        val size = if (settings.balance <= 0 || entry == null || stop == null) ""
-            else Speech.sizing(Risk.size(sig.pair, entry, stop, settings.balance, settings.riskPct, settings.accountCurrency) { quotes[it] }, settings.riskPct)
-        return listOfNotNull(advice?.headline, size.takeIf { it.isNotBlank() }).joinToString(". ")
+    /**
+     * Изречението за сигнала — същото на екрана, в известието и в гласа: какво да направиш сега и с колко лота за основната сметка.
+     * main — Prop.status на основната сметка (null — няма сметка, лотът не се казва); many — сметките са няколко.
+     * null — няма цена или вече си влязъл по сигнала.
+     */
+    fun verdict(sig: Signal, now: Long, settings: Settings, quotes: Map<String, Quote>, news: List<CalendarEvent>, main: PropStatus?, many: Boolean, trades: TradeBook): Entry.Verdict? {
+        // Вече си вътре (в основната сметка; без сметки — в която и да е) — съветът за вход не важи.
+        if (trades.open.any { it.signalId == sig.id && (main == null || it.account == main.account.id) }) return null
+        val advice = Entry.advice(sig, quotes[sig.pair]?.price, now, news, settings.newsGuardMinutes) ?: return null
+        val check = main?.let { st -> { d: Int, e: Double, s: Double? -> Prop.guard(st, sig.pair, d, e, s, now, news, quotes, settings.newsGuardMinutes, book = trades) } }
+        return Entry.verdict(sig, advice, main, check, many)
     }
 
     /** Двойки (съобщение, ключовете на събитията в него). seen — вече обявените ключове. */
-    fun build(previous: List<Signal>, current: List<Signal>, now: Long, settings: Settings, quotes: Map<String, Double>, news: List<CalendarEvent> = emptyList(), seen: (String) -> Boolean): List<Pair<Announcement, List<String>>> {
+    fun build(previous: List<Signal>, current: List<Signal>, now: Long, settings: Settings, quotes: Map<String, Quote>, news: List<CalendarEvent> = emptyList(),
+              main: PropStatus? = null, many: Boolean = false, trades: TradeBook = TradeBook(), seen: (String) -> Boolean): List<Pair<Announcement, List<String>>> {
         val fresh = SignalDiff.events(previous, current, now).filter { !seen(key(it)) }
+        fun extra(s: Signal) = verdict(s, now, settings, quotes, news, main, many, trades)?.action.orEmpty()
         return fresh.groupBy { it.signal.pair }.map { (pair, list) ->
             val speak = list.any { settings.speaks(it) }
-            val t = if (list.size == 1) Speech.event(list[0], now, extra(list[0].signal, now, settings, quotes, news)).let { if (speak) it else it.copy(speech = "") }
-                else Speech.group(list, now, { extra(it, now, settings, quotes, news) }) { settings.speaks(it) }
+            val t = if (list.size == 1) Speech.event(list[0], now, extra(list[0].signal)).let { if (speak) it else it.copy(speech = "") }
+                else Speech.group(list, now, { extra(it) }) { settings.speaks(it) }
             Announcement(if (list.size == 1) key(list[0]) else "grp:$pair:$now", "signal", now, t.title, t.body, t.speech, speak && t.speech.isNotBlank(), settings.notifySignals, pair) to list.map { key(it) }
         }
     }

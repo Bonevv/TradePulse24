@@ -7,6 +7,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -23,18 +24,18 @@ data class PropPayout(val at: Long, val gross: Double, val received: Double, val
 data class PropEvent(val at: Long, val text: String)
 
 /**
- * Моя сметка: prop (с правила на фирма) или лична. Брокерът не се пипа — балансът се смята от отбелязаните сделки
- * плюс ръчните поправки. Колкото по-редовно синхронизираш с платформата, толкова по-точно.
+ * Моя сметка: prop (с правила на фирма), лична или на хартия (за упражнение). Брокерът не се пипа — балансът се смята
+ * от отбелязаните сделки плюс ръчните поправки. Колкото по-редовно синхронизираш с платформата, толкова по-точно.
  */
 @Serializable
 data class PropAccount(
     val id: String,
     val name: String,
-    /** prop или personal */
+    /** prop, personal или paper (на хартия: само за упражнение, не е истински пари) */
     val kind: String = "prop",
     /** Копие на правилата към деня на покупката (може да се редактира). null при лична сметка. */
     val rules: PropRules? = null,
-    /** Начален размер на сметката (за prop — размерът на програмата; за лична — началният баланс). */
+    /** Начален размер на сметката (за prop — размерът на програмата; за лична и на хартия — началният баланс). */
     val size: Double,
     val currency: String = "USD",
     /** 1..фазите на изпитанието; 0 = финансирана сметка. */
@@ -50,13 +51,12 @@ data class PropAccount(
     val refunded: Double = 0.0,
     val payoutOption: String = "",
     val platform: String = "",
-    /** Риск на сделка в % от размера (prop) или от баланса (лична). */
-    val riskPct: Double = 0.5,
+    /** Риск на сделка в % от размера (prop) или от баланса (лична и на хартия). null — по „Моите правила“. */
+    val riskPct: Double? = null,
     /** Резерв от лимитите в %, който приложението не позволява да се ползва. */
     val bufferPct: Double = 15.0,
-    /** Личен дневен стоп: след толкова губещи сделки за деня (0 = без). */
+    /** Старо (до версия 5): личният стоп вече е в „Моите правила“ — прехвърля се при първото пускане (Migrate). */
     val stopLosses: Int = 0,
-    /** Личен дневен стоп в % от размера (0 = без). */
     val stopDayPct: Double = 0.0,
     val adjustments: List<PropAdjust> = emptyList(),
     val payouts: List<PropPayout> = emptyList(),
@@ -74,9 +74,11 @@ data class PropAccount(
     val note: String = "",
 ) {
     val prop: Boolean get() = kind == "prop" && rules != null
+    val paper: Boolean get() = kind == "paper"
     val active: Boolean get() = status == "active"
     val funded: Boolean get() = stage == 0
     fun stageName(): String = when {
+        paper -> "на хартия"
         !prop -> "лична сметка"
         stage == 0 -> "финансирана"
         (rules?.phases ?: 1) == 1 -> "изпитание"
@@ -84,10 +86,14 @@ data class PropAccount(
     }
 }
 
+/** version — до коя версия са прехвърлени данните (Migrate). */
 @Serializable
-data class AccountBook(val accounts: List<PropAccount> = emptyList()) {
+data class AccountBook(val accounts: List<PropAccount> = emptyList(), val mainId: String? = null, val version: Int = 0) {
     fun get(id: String?): PropAccount? = accounts.firstOrNull { it.id == id }
     val active: List<PropAccount> get() = accounts.filter { it.active }
+
+    /** Основната сметка (★): за нея е лотът в изречението при сигнала, в известията и в гласа. Ако не е избрана — първата лична, prop, на хартия. */
+    val main: PropAccount? get() = get(mainId)?.takeIf { it.active } ?: active.firstOrNull { it.kind == "personal" } ?: active.firstOrNull { it.prop } ?: active.firstOrNull()
 }
 
 /** Постоянство: най-добрият ден спрямо печалбата. */
@@ -142,8 +148,22 @@ data class PropStatus(
     val minDays: Int,
     val consistency: Consistency?,
     val today: Double,
+    /** Губещите сделки днес във всички сметки от същия вид (истински или на хартия); един сигнал в няколко сметки е една загуба. */
     val lossesToday: Int,
-    val personalStop: String?,
+    /** Резултатът от понеделник (с отворените сделки) и колко още може да се загуби тази седмица по „Моите правила“. */
+    val week: Double,
+    val weekSafe: Double?,
+    /** Дневното „колко още“ идва от личния стоп, а не от лимита на фирмата. */
+    val dailyMine: Boolean,
+    /** Върхът на баланса, спадът от него в % и дали рискът е наполовина заради спада. */
+    val peak: Double,
+    val drawdownPct: Double,
+    val halved: Boolean,
+    /** Рискът на сделка сега (%): на сметката или по правилата, наполовина при спад. */
+    val riskPct: Double,
+    /** Дневният или седмичният стоп по „Моите правила“ е достигнат. */
+    val personalStop: MyStop?,
+    val rules: MyRules,
     val payout: PayoutInfo?,
     val inactiveAt: Long?,
     val scaling: ScalingInfo?,
@@ -160,11 +180,17 @@ data class GuardIssue(
     /** stop — не влизай; warn — внимание; info — за сведение. */
     val level: String,
     val text: String,
+    /** news — заради важна новина (изчакай, а не „не“). */
+    val code: String = "",
 )
 
 data class GuardResult(val account: PropAccount, val sizing: Sizing?, val allowed: Double, val issues: List<GuardIssue>) {
     val blocked: Boolean get() = issues.any { it.level == "stop" }
     val lots: Double get() = if (blocked || sizing == null || sizing.tooSmall) 0.0 else sizing.lots
+    /** Пречи само пауза за новина — лотът по правилата важи след нея. */
+    val newsOnly: Boolean get() = blocked && issues.filter { it.level == "stop" }.all { it.code == "news" }
+    /** Лотът по правилата; при пауза за новина — този след нея (0 — не може). */
+    val ruleLots: Double get() = if (newsOnly && sizing != null && !sizing.tooSmall) sizing.lots else lots
 }
 
 /** Риск по валута: колко се губи, ако валутата поскъпне или поевтинее и всички стопове ударят. */
@@ -178,25 +204,34 @@ object Prop {
     private fun date(t: Long, z: ZoneId): LocalDate = Instant.ofEpochSecond(t).atZone(z).toLocalDate()
     fun dayStart(t: Long, z: ZoneId): Long = date(t, z).atStartOfDay(z).toEpochSecond()
     fun dayKey(t: Long, z: ZoneId): String = date(t, z).toString()
+    /** Понеделникът на седмицата (за седмичния стоп и прегледа). */
+    fun weekKey(t: Long, z: ZoneId): String = date(t, z).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toString()
+    fun weekStart(t: Long, z: ZoneId): Long = date(t, z).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).atStartOfDay(z).toEpochSecond()
 
+    /** „1 500 $“ — с неделими интервали (U+00A0): сумата не се разделя на два реда. */
     fun money(v: Double?, cur: String): String {
         if (v == null) return "—"
         val sign = if (v < 0) "−" else ""
         val a = abs(v)
-        val text = if (a >= 100) String.format(java.util.Locale.US, "%,d", Math.round(a)).replace(',', ' ') else Speech.r(a)
-        return sign + text + " " + when (cur) { "USD" -> "$"; "EUR" -> "€"; else -> cur }
+        val text = if (a >= 100) String.format(java.util.Locale.US, "%,d", Math.round(a)).replace(',', '\u00A0') else Speech.r(a)
+        return sign + text + "\u00A0" + when (cur) { "USD" -> "$"; "EUR" -> "€"; else -> cur }
     }
 
-    fun pct(v: Double?): String = if (v == null) "—" else Speech.r(Math.round(v * 10) / 10.0) + "%"
+    /** „0,25%“, „1,5%“, „4%“: под 1% — до два знака (иначе рискът 0,25% би излязъл „0,3%“), от 1% нагоре — до един. */
+    fun pct(v: Double?): String = if (v == null) "—" else Speech.r(if (abs(v) < 1) Math.round(v * 100) / 100.0 else Math.round(v * 10) / 10.0) + "%"
 
     // ——— Действия със сметката ———
 
+    /** Нова сметка: с правила — prop; без — лична или на хартия (paper). Рискът е по „Моите правила“, докато не се смени в „Още“. */
     fun create(id: String, name: String, rules: PropRules?, size: Double, currency: String, stage: Int, boughtAt: Long, fee: Double, payoutOption: String, now: Long,
-               riskPct: Double = if (rules != null) 0.5 else 1.0): PropAccount =
-        PropAccount(id, name.ifBlank { rules?.let { "${it.firmName} ${it.name}" } ?: "Лична сметка" }, if (rules != null) "prop" else "personal", rules, size, currency,
+               paper: Boolean = false): PropAccount {
+        val what = rules?.let { "${it.firmName} · ${it.name}" } ?: if (paper) "на хартия" else "лична"
+        return PropAccount(id, name.ifBlank { rules?.let { "${it.firmName} ${it.name}" } ?: if (paper) "На хартия" else "Лична сметка" },
+            if (rules != null) "prop" else if (paper) "paper" else "personal", rules, size, currency,
             if (rules == null) 0 else stage, boughtAt, now, fundedAt = if (rules != null && stage == 0) now else null, fee = fee,
-            payoutOption = payoutOption.ifEmpty { rules?.payoutOptions?.firstOrNull()?.id.orEmpty() }, riskPct = riskPct, rulesCheckedAt = now,
-            history = listOf(PropEvent(now, "Добавена: ${rules?.let { "${it.firmName} · ${it.name}" } ?: "лична"} · ${money(size, currency)}")))
+            payoutOption = payoutOption.ifEmpty { rules?.payoutOptions?.firstOrNull()?.id.orEmpty() }, rulesCheckedAt = now,
+            history = listOf(PropEvent(now, "Добавена: $what · ${money(size, currency)}")))
+    }
 
     /** Минах фаза: следващата фаза или финансирана сметка — балансът започва отначало. */
     fun passPhase(a: PropAccount, now: Long): PropAccount {
@@ -233,16 +268,38 @@ object Prop {
 
     // ——— Сметки ———
 
+    /** Сделките на сметката: на хартия — само хартиените, на истинска — само истинските. */
     private fun trades(a: PropAccount, book: TradeBook) =
-        book.open.filter { it.account == a.id && !it.paper } to book.closed.filter { it.account == a.id && !it.paper }
+        book.open.filter { it.account == a.id && it.paper == a.paper } to book.closed.filter { it.account == a.id && it.paper == a.paper }
+
+    /** Промяна по баланса: затворена сделка (trade) или поправка / теглене. */
+    private data class Move(val at: Long, val amount: Double, val trade: Boolean)
 
     /** Промените по баланса от началото на фазата: затворени сделки, поправки, тегления. */
-    private fun ledger(a: PropAccount, closed: List<MyTrade>): List<Pair<Long, Double>> =
-        (closed.filter { (it.closedAt ?: 0) >= a.stageStart }.map { (it.closedAt ?: 0) to (it.money ?: 0.0) } +
-            a.adjustments.filter { it.at >= a.stageStart }.map { it.at to it.amount } +
-            a.payouts.filter { it.at >= a.stageStart }.map { it.at to -it.gross }).sortedBy { it.first }
+    private fun ledger(a: PropAccount, closed: List<MyTrade>): List<Move> =
+        (closed.filter { (it.closedAt ?: 0) >= a.stageStart }.map { Move(it.closedAt ?: 0, it.money ?: 0.0, true) } +
+            a.adjustments.filter { it.at >= a.stageStart }.map { Move(it.at, it.amount, false) } +
+            a.payouts.filter { it.at >= a.stageStart }.map { Move(it.at, -it.gross, false) }).sortedBy { it.at }
 
-    private fun balanceAt(a: PropAccount, ledger: List<Pair<Long, Double>>, t: Long): Double = a.size + ledger.filter { it.first < t }.sumOf { it.second }
+    private fun balanceAt(a: PropAccount, ledger: List<Move>, t: Long): Double = a.size + ledger.filter { it.at < t }.sumOf { it.amount }
+
+    /**
+     * Спадът от върха на баланса (връх, спад в %, рискът наполовина ли е). Поправките и тегленията местят и върха — не са спад.
+     * Рискът става наполовина при спад ≥ limit % и се връща чак когато спадът падне до половината — така не скача около прага.
+     */
+    private fun drawdown(a: PropAccount, ledger: List<Move>, limit: Double): Triple<Double, Double, Boolean> {
+        var bal = a.size
+        var peak = a.size
+        var pct = 0.0
+        var halved = false
+        for (m in ledger) {
+            bal += m.amount
+            if (m.trade) peak = max(peak, bal) else peak += m.amount
+            pct = if (peak > 0) max(0.0, (peak - bal) / peak * 100) else 0.0
+            if (limit > 0) { if (pct >= limit - 1e-9) halved = true else if (pct <= limit / 2 + 1e-9) halved = false }
+        }
+        return Triple(peak, pct, halved)
+    }
 
     fun balance(a: PropAccount, book: TradeBook, now: Long): Double = balanceAt(a, ledger(a, trades(a, book).second), now + 1)
 
@@ -275,7 +332,8 @@ object Prop {
 
     private fun months(from: Long, now: Long, z: ZoneId): Long = ChronoUnit.MONTHS.between(date(from, z), date(now, z))
 
-    fun status(a: PropAccount, book: TradeBook, quotes: Map<String, Quote>, now: Long): PropStatus {
+    /** rules — „Моите правила“ (Настройки): личният дневен и седмичен стоп, рискът на сделка и намаляването му при спад. */
+    fun status(a: PropAccount, book: TradeBook, quotes: Map<String, Quote>, now: Long, rules: MyRules): PropStatus {
         val r = a.rules
         val z = zone(a)
         val (open, closed) = trades(a, book)
@@ -308,7 +366,12 @@ object Prop {
         val resetAt = date(now, z).plusDays(1).atStartOfDay(z).toEpochSecond()
         val dayStartBal = balanceAt(a, ledger, ds)
         val today = (equity ?: balance) - dayStartBal
-        val lossesToday = closed.count { (it.closedAt ?: 0) >= ds && (it.money ?: 0.0) < 0 }
+        val lossesToday = book.closed.filter { (it.closedAt ?: 0) >= ds && it.paper == a.paper && (it.money ?: it.r ?: 0.0) < 0 }.map { it.signalId }.distinct().size
+        val weekStartBal = balanceAt(a, ledger, weekStart(now, z))
+        val week = (equity ?: balance) - weekStartBal
+        // Личните стопове: % от размера при prop, от баланса в началото на деня / седмицата при другите.
+        val myDay = if (rules.dayPct > 0) (if (a.prop) a.size else dayStartBal) * rules.dayPct / 100 else null
+        val myWeek = if (rules.weekPct > 0) (if (a.prop) a.size else weekStartBal) * rules.weekPct / 100 else null
 
         var dailyLimit: Double? = null
         var dailyFloor: Double? = null
@@ -343,16 +406,24 @@ object Prop {
                 }
                 else -> a.size - maxLimit
             }
-        } else if (a.stopDayPct > 0) {
-            dailyLimit = dayStartBal * a.stopDayPct / 100
-            dailyFloor = dayStartBal - dailyLimit
+        } else if (myDay != null) {
+            dailyLimit = myDay
+            dailyFloor = dayStartBal - myDay
         }
         val eq = equity ?: (balance + floating)
         val dailyRoom = dailyFloor?.let { eq - it }
         val maxRoom = maxFloor?.let { eq - it }
         val buffer = a.bufferPct / 100
-        val dailySafe = dailyFloor?.let { afterStops - it - (dailyLimit ?: 0.0) * buffer }
+        // Колко още днес: по-малкото от лимита на фирмата (с резерв) и личния дневен стоп.
+        val firmSafe = if (r != null) dailyFloor?.let { afterStops - it - (dailyLimit ?: 0.0) * buffer } else null
+        val mySafe = myDay?.let { afterStops - (dayStartBal - it) }
+        val dailySafe = listOfNotNull(firmSafe, mySafe).minOrNull()
+        val dailyMine = mySafe != null && (firmSafe == null || mySafe < firmSafe)
+        val weekSafe = myWeek?.let { afterStops - (weekStartBal - it) }
         val maxSafe = maxFloor?.let { afterStops - it - (maxLimit ?: 0.0) * buffer }
+        val (peak, drawdownPct, halved) = drawdown(a, ledger.filter { it.at <= now }, rules.drawdownPct)
+        val fullRisk = a.riskPct ?: rules.riskPct
+        val riskPct = if (halved) fullRisk / 2 else fullRisk
 
         // Цел, дни, постоянство
         val target = r?.target(a.stage)?.let { a.size * it / 100 }
@@ -367,10 +438,12 @@ object Prop {
             consistency(pct, if (legacy) r.legacyConsistencyKind ?: r.consistencyKind else r.consistencyKind, closed, periodFrom, z)
         }
 
-        // Личен дневен стоп
+        // Личен дневен и седмичен стоп
         val personal = when {
-            a.stopLosses > 0 && lossesToday >= a.stopLosses -> "Днес имаш $lossesToday губещи сделки — личният ти стоп е ${a.stopLosses}. Спри за днес."
-            a.stopDayPct > 0 && today <= -(if (a.prop) a.size else dayStartBal) * a.stopDayPct / 100 -> "Днес си на ${money(today, a.currency)} — личният ти стоп е −${pct(a.stopDayPct)}. Спри за днес."
+            rules.dayLosses > 0 && lossesToday >= rules.dayLosses ->
+                MyStop("losses", "Днес имаш $lossesToday губещи сделки${if (a.paper) " на хартия" else ""} — правилото ти е да спреш след ${rules.dayLosses}. Спри за днес.")
+            myDay != null && today <= -myDay + 0.005 -> MyStop("day", "Днес си на ${money(today, a.currency)} — дневният ти стоп е −${pct(rules.dayPct)}. Спри за днес.")
+            myWeek != null && week <= -myWeek + 0.005 -> MyStop("week", "Тази седмица си на ${money(week, a.currency)} — седмичният ти стоп е −${pct(rules.weekPct)}. Спри до понеделник.")
             else -> null
         }
 
@@ -384,16 +457,17 @@ object Prop {
             !a.active -> "closed"
             equity != null && dailyFloor != null && equity < dailyFloor && r?.dailyPause == true && (maxFloor == null || equity >= maxFloor) -> "paused"
             equity != null && ((dailyFloor != null && equity < dailyFloor && r != null) || (maxFloor != null && equity < maxFloor)) -> "breach"
-            (dailySafe != null && dailySafe <= 0) || (maxSafe != null && maxSafe <= 0) -> "danger"
-            personal != null || noStop > 0 || unknown > 0 || (dailyRoom != null && dailyLimit != null && dailyRoom < dailyLimit * 0.5) -> "warn"
+            (firmSafe != null && firmSafe <= 0) || (maxSafe != null && maxSafe <= 0) -> "danger"
+            personal != null || noStop > 0 || unknown > 0 || (mySafe != null && mySafe <= 0) || (weekSafe != null && weekSafe <= 0) ||
+                (dailyRoom != null && dailyLimit != null && dailyRoom < dailyLimit * 0.5) -> "warn"
             target != null && profit >= target && tradeDays >= minDays && (consistency?.ok ?: true) -> "passed"
             else -> "ok"
         }
         if (state == "breach") notes.add(0, "Equity е под дъното — вероятно нарушение. Провери веднага в платформата.")
         if (state == "paused") notes.add(0, "Дневната пауза е ударена: сметката е спряна до ${MarketTime.label(resetAt, now)} (не е нарушение).")
         return PropStatus(a, a.size, balance, equity, floating, dayStartBal, dailyLimit, dailyFloor, manual != null, approx, maxLimit, maxFloor, dailyRoom, maxRoom,
-            dailySafe, maxSafe, openRisk, afterStops, noStop, open.size, target, profit, tradeDays, minDays, consistency, today, lossesToday, personal,
-            payout, inactiveAt, scaling, resetAt, state, notes)
+            dailySafe, maxSafe, openRisk, afterStops, noStop, open.size, target, profit, tradeDays, minDays, consistency, today, lossesToday,
+            week, weekSafe, dailyMine, peak, drawdownPct, halved, riskPct, personal, rules, payout, inactiveAt, scaling, resetAt, state, notes)
     }
 
     private fun hadOpenAt(open: List<MyTrade>, closed: List<MyTrade>, t: Long) =
@@ -528,13 +602,15 @@ object Prop {
     }
 
     /**
-     * Проверка преди вход в една сметка: колко лота (по най-лошия случай — всички стопове ударени) и какво пречи.
-     * together — всички сметки, в които влизаш със същия сигнал (за правилата за еднакви сделки).
+     * Проверка преди вход в една сметка: колко лота (по най-лошия случай — всички стопове ударени) и какво пречи —
+     * правилата на фирмата и „Моите правила“ (от st.rules). newsMinutes — личната пауза около важни новини (Настройки).
+     * together — всички сметки, в които влизаш със същия сигнал (за правилата за еднакви сделки). book — за риска по валута и маржина.
      */
     fun guard(st: PropStatus, pair: String, dir: Int, entry: Double, stop: Double?, now: Long, events: List<CalendarEvent>, quotes: Map<String, Quote>,
-              together: List<PropAccount> = listOf(st.account), book: TradeBook? = null): GuardResult {
+              newsMinutes: Int = 0, together: List<PropAccount> = listOf(st.account), book: TradeBook? = null): GuardResult {
         val a = st.account
         val r = a.rules
+        val my = st.rules
         val cur = a.currency
         val price = { p: String -> quotes[p]?.price }
         val issues = ArrayList<GuardIssue>()
@@ -547,23 +623,36 @@ object Prop {
             "breach" -> stop("Equity е под дъното — провери сметката в платформата, преди да търгуваш.")
             "paused" -> stop("Дневната пауза е ударена — сметката е спряна до ${MarketTime.label(st.resetAt, now)}.")
         }
-        st.personalStop?.let { warn(it) }
+        st.personalStop?.let { stop(it.text) }
 
+        // Колко може да се рискува: рискът на сделка, намален от всеки лимит, който е по-близо.
         val base = if (a.prop) a.size else st.balance
-        var allowed = base * a.riskPct / 100
-        var limitBy = "риска на сделка (${pct(a.riskPct)})"
-        st.dailySafe?.let { if (it < allowed) { allowed = it; limitBy = if (a.prop) "дневния лимит (с резерв ${pct(a.bufferPct)})" else "личния дневен стоп" } }
-        st.maxSafe?.let { if (it < allowed) { allowed = it; limitBy = "максималната загуба (с резерв ${pct(a.bufferPct)})" } }
-        if (r?.riskCapPct != null && a.funded) {
-            val left = a.size * r.riskCapPct / 100 * (1 - a.bufferPct / 100) - st.openRisk - max(0.0, -st.floating)
-            if (left < allowed) { allowed = left; limitBy = "лимита за отворен риск ${pct(r.riskCapPct)} на фирмата" }
+        var allowed = base * st.riskPct / 100
+        var limitBy: String? = null
+        fun cap(left: Double?, why: String) { if (left != null && left < allowed) { allowed = left; limitBy = why } }
+        cap(st.dailySafe, if (st.dailyMine) "дневния ти стоп (−${pct(my.dayPct)})" else "дневния лимит на фирмата (с резерв ${pct(a.bufferPct)})")
+        cap(st.weekSafe, "седмичния ти стоп (−${pct(my.weekPct)})")
+        cap(st.maxSafe, "максималната загуба (с резерв ${pct(a.bufferPct)})")
+        if (r?.riskCapPct != null && a.funded) cap(a.size * r.riskCapPct / 100 * (1 - a.bufferPct / 100) - st.openRisk - max(0.0, -st.floating), "лимита за отворен риск ${pct(r.riskCapPct)} на фирмата")
+        if (my.openPct > 0) cap(base * my.openPct / 100 - st.openRisk, "общия риск в отворени сделки (до ${pct(my.openPct)})")
+        if (my.currencyPct > 0 && book != null && dir != 0) {
+            val ex = exposure(book.open.filter { it.account == a.id && it.paper == a.paper }, quotes, null).associateBy { it.currency }
+            val b = pair.take(3)
+            val q = pair.takeLast(3)
+            // Покупка губи, ако базовата валута поевтинее или котираната поскъпне; продажба — обратното.
+            val worst = listOf(b to ((if (dir > 0) ex[b]?.ifFalls else ex[b]?.ifRises) ?: 0.0), q to ((if (dir > 0) ex[q]?.ifRises else ex[q]?.ifFalls) ?: 0.0)).maxBy { it.second }
+            cap(base * my.currencyPct / 100 - worst.second, "риска в ${if (worst.first == "XAU") "златото" else worst.first} (до ${pct(my.currencyPct)})")
         }
         if (st.noStop > 0) warn("Има отворени сделки без стоп — лотът е сметнат без тях, а рискът им е неизвестен.")
-        if (stop == null) stop("Без стоп лотът не може да се сметне, а рискът е неограничен.")
+        if (stop == null) {
+            if (my.needStop) stop("Без стоп — правилото ти е всяка сделка да има стоп. Без него рискът е неограничен.")
+            else warn("Без стоп рискът е неограничен и лотът не може да се сметне — въведи го сам.")
+        }
         val sizing = if (stop != null && allowed > 0) Risk.size(pair, entry, stop, allowed, 100.0, cur, price) else null
-        if (allowed <= 0) stop("Няма място: ако всички отворени сделки ударят стоп, ще стигнеш $limitBy.")
-        else if (sizing?.tooSmall == true) stop("Дори 0,01 лота рискува ${money(sizing.actualRisk, cur)} — повече от позволените ${money(allowed, cur)} (${limitBy}).")
-        else if (sizing != null && limitBy != "риска на сделка (${pct(a.riskPct)})") info("Лотът е намален заради $limitBy: до ${money(allowed, cur)} риск.")
+        if (allowed <= 0) stop("Няма място: ако всички отворени сделки ударят стоп, ще стигнеш ${limitBy ?: "лимита"}.")
+        else if (sizing?.tooSmall == true) stop("Дори 0,01 лота рискува ${money(sizing.actualRisk, cur)} — повече от позволените ${money(allowed, cur)} (${limitBy ?: "риск ${pct(st.riskPct)}"}).")
+        else if (sizing != null && limitBy != null) info("Лотът е намален заради $limitBy: до ${money(allowed, cur)} риск.")
+        if (st.halved) info("Сметката е ${pct(st.drawdownPct)} под върха — рискът е наполовина (${pct(st.riskPct)}), докато спадът не стане до ${pct(my.drawdownPct / 2)}.")
 
         // Новини
         val inst = Instruments.get(pair)
@@ -571,13 +660,17 @@ object Prop {
         if (r != null && newsOn(a)) {
             val w = r.newsMinutes * 60L
             val near = high.firstOrNull { abs(it.time - now) <= w }
-            if (near != null) stop("Важна новина ${near.currency} в ${MarketTime.label(near.time, now)} — ${r.firmName} не позволява сделки ±${r.newsMinutes} мин около нея. ${firstSentence(r.newsEffect)}")
+            if (near != null) issues.add(GuardIssue("stop", "Важна новина ${near.currency} в ${MarketTime.label(near.time, now)} — ${r.firmName} не позволява сделки ±${r.newsMinutes} мин около нея. ${firstSentence(r.newsEffect)}", "news"))
             else high.firstOrNull { it.time in now..(now + max(3600L, r.newsSafeOpenMinutes * 60L)) }?.let { e ->
                 if (r.newsSafeOpenMinutes > 0) warn("Важна новина ${e.currency} в ${MarketTime.label(e.time, now)}: сделка, отворена по-малко от ${r.newsSafeOpenMinutes / 60} ч преди нея и затворена в забранения прозорец, губи печалбата си.")
                 else warn("Важна новина ${e.currency} в ${MarketTime.label(e.time, now)}: стопът или целта не бива да се изпълнят ±${r.newsMinutes} мин около нея.")
             }
         } else if (r != null && r.newsIn == "funded" && !a.funded && high.any { abs(it.time - now) <= 3600 })
             info("В изпитанието новините са позволени; във финансираната сметка на ${r.firmName} — с ограничения.")
+        // Личната пауза около важни новини (ако фирмата вече не е спряла сделката заради същата новина).
+        if (issues.none { it.code == "news" }) Impact.guard(pair, events, now, newsMinutes)?.let { g ->
+            issues.add(GuardIssue("stop", "Новина ${g.event.currency} ${if (g.before) "след" else "преди"} ${g.minutes} мин (${g.event.titleBg.ifEmpty { g.event.title }}). Твоето правило: без нови сделки ±$newsMinutes мин около важна новина.", "news"))
+        }
 
         // Уикенд
         val ny = Instant.ofEpochSecond(now).atZone(MarketTime.NEW_YORK)
@@ -598,7 +691,7 @@ object Prop {
         val lev = if (pair == "XAUUSD") r?.metalLeverage ?: 0.0 else r?.fxLeverage ?: 0.0
         if (sizing != null && !sizing.tooSmall && lev > 0 && st.equity != null && book != null) {
             val need = margin(pair, sizing.lots, entry, lev, cur, price)
-            val used = book.open.filter { it.account == a.id && !it.paper }.sumOf { t ->
+            val used = book.open.filter { it.account == a.id && it.paper == a.paper }.sumOf { t ->
                 val l = if (t.pair == "XAUUSD") r?.metalLeverage ?: 0.0 else r?.fxLeverage ?: 0.0
                 margin(t.pair, t.lots, price(t.pair) ?: t.entry, l, cur, price) ?: 0.0
             }
@@ -629,6 +722,7 @@ object Prop {
         val day = dayKey(now, z)
         val cur = a.currency
         val out = ArrayList<Announcement>()
+        val paper = if (a.paper) " на хартия" else ""
         fun add(what: String, title: String, body: String, speech: String, voice: Boolean = speak, pair: String? = null) =
             out.add(Announcement("prop:${a.id}:$what", "prop", now, "${a.name} · $title", body, speech, voice, true, pair))
 
@@ -636,13 +730,25 @@ object Prop {
             "breach" -> add("breach:$day", "под дъното", "Equity ${money(st.equity, cur)} е под дъното. Провери веднага в платформата.", "Внимание. Сметката ${a.name} е под дъното. Провери веднага.")
             "paused" -> add("paused:$day", "дневна пауза", "Сметката е спряна до ${MarketTime.label(st.resetAt, now)}. Не е нарушение.", "Сметката ${a.name} удари дневната пауза. Спри до утре.")
             "danger" -> {
-                val daily = st.dailySafe != null && st.dailySafe <= 0
+                val firm = if (r != null) st.dailyFloor?.let { st.afterStops - it - (st.dailyLimit ?: 0.0) * a.bufferPct / 100 } else null
+                val daily = firm != null && firm <= 0
                 add("danger:$day", if (daily) "дневният лимит е близо" else "максималната загуба е близо",
-                    "Ако всички отворени сделки ударят стоп, остават ${money(min(st.dailySafe ?: Double.MAX_VALUE, st.maxSafe ?: Double.MAX_VALUE), cur)} до ${if (daily) "дневното" else "максималното"} дъно (с резерв). Не отваряй нови сделки.",
+                    "Ако всички отворени сделки ударят стоп, остават ${money(min(firm ?: Double.MAX_VALUE, st.maxSafe ?: Double.MAX_VALUE), cur)} до ${if (daily) "дневното" else "максималното"} дъно (с резерв). Не отваряй нови сделки.",
                     "Сметката ${a.name} е близо до ${if (daily) "дневния лимит" else "максималната загуба"}. Не отваряй нови сделки.")
             }
         }
-        st.personalStop?.let { add("personal:$day", "личен дневен стоп", it, "Личният ти дневен стоп за ${a.name} е достигнат. Спри за днес.") }
+        // Губещите сделки са общи за всички сметки — едно напомняне, а не по едно за всяка сметка.
+        st.personalStop?.let { s ->
+            when (s.kind) {
+                "losses" -> out.add(Announcement("prop:losses:${if (a.paper) "paper:" else ""}$day", "prop", now, "Дневен стоп$paper", s.text,
+                    "Достигна дневния си стоп$paper. Спри за днес.", speak, true))
+                "week" -> add("week:${weekKey(now, z)}", "седмичен стоп", s.text, "Седмичният ти стоп за ${a.name} е достигнат. Спри до понеделник.")
+                else -> add("day:$day", "дневен стоп", s.text, "Дневният ти стоп за ${a.name} е достигнат. Спри за днес.")
+            }
+        }
+        if (st.halved) add("halved:${Math.round(st.peak)}", "рискът е наполовина",
+            "Сметката е ${pct(st.drawdownPct)} под върха си. Рискът на сделка е ${pct(st.riskPct)} вместо ${pct(st.riskPct * 2)}, докато спадът не стане до ${pct(st.rules.drawdownPct / 2)}. Така серия загуби не изяжда сметката.",
+            "Сметката ${a.name} е под върха си. Рискът на сделка е намален наполовина.")
 
         if (r != null && !a.funded && st.target != null && st.reachedTarget) {
             if (st.days >= st.minDays && (st.consistency?.ok ?: true))
@@ -665,7 +771,7 @@ object Prop {
         if (r != null && a.rulesCheckedAt > 0 && now - a.rulesCheckedAt > 30 * 86_400L)
             add("rules:${(now - a.rulesCheckedAt) / (30 * 86_400L)}", "провери правилата", "Минаха над 30 дни от последната проверка на правилата на ${r.firmName}. Отвори „Правила“ и натисни „Проверих“.", "", voice = false)
 
-        val open = book.open.filter { it.account == a.id && !it.paper }
+        val open = book.open.filter { it.account == a.id && it.paper == a.paper }
         // Уикенд
         val ny = Instant.ofEpochSecond(now).atZone(MarketTime.NEW_YORK)
         if (r != null && a.funded && open.isNotEmpty() && ny.dayOfWeek == DayOfWeek.FRIDAY && ny.hour in 13..16) when (r.weekend) {
@@ -686,13 +792,13 @@ object Prop {
 
     // ——— Риск по валута ———
 
-    /** Колко се губи по валута, ако всички стопове ударят (само сделки със стоп; хартиените не се броят). base — за процентите. */
+    /** Колко се губи по валута, ако всички стопове ударят (само отворени сделки със стоп — подай сделките на една сметка). base — за процентите. */
     fun exposure(trades: List<MyTrade>, quotes: Map<String, Quote>, base: Double?): List<Exposure> {
         val price = { p: String -> quotes[p]?.price }
         val rises = HashMap<String, Double>()
         val falls = HashMap<String, Double>()
         val count = HashMap<String, Int>()
-        for (t in trades.filter { it.open && !it.paper && it.stop != null }) {
+        for (t in trades.filter { it.open && it.stop != null }) {
             val loss = MyTrades.pnl(t, t.stop!!, price).money?.let { max(0.0, -it) } ?: continue
             if (loss <= 0) continue
             val b = t.pair.take(3)

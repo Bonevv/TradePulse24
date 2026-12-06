@@ -26,6 +26,8 @@ object Entry {
         val order: String? = null,
         val headline: String,
         val detail: String,
+        /** Две противоположни чакащи поръчки — сложи и двете. */
+        val both: Boolean = false,
     ) {
         /** Зелено — може, жълто — изчакай, червено — не. */
         val tone: Int get() = when (kind) { Kind.ENTER, Kind.PLACE -> 1; Kind.WAIT, Kind.AGAINST, Kind.NEWS -> 0; else -> -1 }
@@ -70,7 +72,7 @@ object Entry {
         val at = MarketTime.sofia(e.time + guardMinutes * 60L)
         val resume = "%02d:%02d".format(at.hour, at.minute)
         val head = if (g.before) "Изчакай — след ${g.minutes} мин новина за ${e.currency}" else "Изчакай — преди ${g.minutes} мин излезе новина за ${e.currency}"
-        val effect = Impact.forSignal(signal, e)?.let { " $it" } ?: ""
+        val effect = Impact.forSignal(signal, e)?.let { " " + it.replaceFirstChar { c -> c.uppercase() } } ?: ""
         return base.copy(kind = Kind.NEWS, headline = head,
             detail = "${e.currency} $name.$effect Около важна новина цената скача и стоповете се удрят случайно. Провери пак след $resume — тогава съветът е: „${base.headline}“.")
     }
@@ -82,7 +84,7 @@ object Entry {
         val list = signal.orders.mapNotNull { forOrder(signal, it, price, now) }
         if (list.size > 1 && list.all { it.kind == Kind.PLACE })
             return list[0].copy(headline = "Може — сложи двете поръчки", detail = list.joinToString(" ") { "${it.order} на ${Speech.price(it.level, signal.pair)}." } +
-                " Която се задейства първа, отменя другата.")
+                " Която се задейства първа, отменя другата.", both = true)
         return list.minByOrNull { when (it.kind) { Kind.PLACE -> 1; Kind.VOID -> 2; else -> 0 } }
     }
 
@@ -115,6 +117,61 @@ object Entry {
                 "Входът още не е достигнат" + (if (near) ", цената е съвсем близо" else "") + ". Поръчката влиза сама, ако цената стигне нивото.$both")
         }
         return model(s.pair, d, entry, stop, stop, listOfNotNull(o.tp1, o.tp2), false, minutesLeft(s, now), price)
+    }
+
+    /**
+     * Изречението при сигнала: какво да направиш сега (action) и с колко лота; levels — стопът и целта (само на екрана).
+     * tone: 1 — може, 0 — изчакай, −1 — не.
+     */
+    /** news — „изчакай“ заради новина (тогава отделното предупреждение за нея е излишно). */
+    data class Verdict(val tone: Int, val icon: String, val action: String, val levels: String = "", val news: Boolean = false) {
+        val text: String get() = "$icon $action$levels"
+    }
+
+    /**
+     * Едно изречение за сигнала — за екрана, известието и гласа. main — основната сметка (null — няма сметка и лотът не се казва);
+     * check — пазачът за нея (посока, вход, стоп); many — сметките са няколко (тогава се казва и името на основната).
+     */
+    fun verdict(s: Signal, a: Advice, main: PropStatus?, check: ((Int, Double, Double?) -> GuardResult)?, many: Boolean = false): Verdict {
+        when (a.kind) {
+            Kind.LATE, Kind.STOPPED, Kind.VOID, Kind.TOO_CLOSE -> return Verdict(-1, "⛔", a.headline)
+            Kind.NEWS -> return Verdict(0, "⏳", a.headline, news = true)
+            else -> {}
+        }
+        main?.personalStop?.let { return Verdict(-1, "⛔", it.short) }
+        fun p(v: Double?) = Speech.price(v, s.pair)
+        // Поръчките, които съветът предлага: посока, вход, стоп и вид (Buy, Buy Stop…).
+        data class Leg(val dir: Int, val entry: Double, val stop: Double?, val order: String, val target: Double?)
+        val legs = when {
+            s.status == "open" -> listOf(Leg(s.direction, a.level ?: s.fillPrice ?: return Verdict(a.tone, "", a.headline), s.stop ?: s.stop0,
+                a.order ?: orderName(s.direction, null, 0.0), listOfNotNull(s.tp1, s.tp2).firstOrNull { (it - (a.level ?: 0.0)) * s.direction > 0 }))
+            a.both -> s.orders.filter { it.entry != null }.map { Leg(it.dir, it.entry!!, it.stop, kindName(it.dir, it.type), it.tp1) }
+            else -> {
+                val d = if (a.order?.startsWith("Sell") == true) -1 else 1
+                val o = s.orders.firstOrNull { it.dir == d } ?: return Verdict(a.tone, "", a.headline)
+                listOf(Leg(d, a.level ?: o.entry ?: return Verdict(a.tone, "", a.headline), o.stop, a.order ?: kindName(d, o.type), o.tp1))
+            }
+        }
+        if (legs.isEmpty()) return Verdict(a.tone, "", a.headline)
+        val checked = legs.map { it to check?.invoke(it.dir, it.entry, it.stop) }
+        checked.firstNotNullOfOrNull { it.second?.takeIf { g -> g.blocked } }?.let { g ->
+            val i = g.issues.first { it.level == "stop" }
+            val text = i.text.substringBefore(". ").removeSuffix(".")
+            return if (i.code == "news") Verdict(0, "⏳", "Изчакай — " + text.replaceFirstChar { it.lowercase() }, news = true) else Verdict(-1, "⛔", text)
+        }
+        fun lots(g: GuardResult?) = g?.lots?.takeIf { it > 0 }?.let { " ${Speech.r(it)} лота" } ?: ""
+        val who = if (many && main != null && checked.any { (it.second?.lots ?: 0.0) > 0 }) " (${main.account.name})" else ""
+        val (l, g) = checked.first()
+        val levels = (l.stop?.let { " · стоп ${p(it)}" } ?: "") + (l.target?.let { " · цел ${p(it)}" } ?: "")
+        return when (a.kind) {
+            Kind.ENTER -> Verdict(1, "✅", "${if (l.dir > 0) "Купи" else "Продай"}${lots(g)} сега$who", levels)
+            Kind.PLACE -> if (a.both) Verdict(1, "✅", "Сложи " + checked.joinToString(" и ") { (x, y) -> "${x.order}${lots(y)} на ${p(x.entry)}" } + who,
+                " · която се задейства първа, отменя другата")
+                else Verdict(1, "✅", "Сложи ${l.order}${lots(g)} на ${p(l.entry)}$who", levels)
+            Kind.WAIT -> Verdict(0, "⏳", "Изчакай — ${l.order}${lots(g)} на ${p(l.entry)}$who", levels)
+            Kind.AGAINST -> Verdict(0, "⚠", "Цената тръгна към стопа — по-сигурно ${l.order}${lots(g)} на ${p(l.entry)}$who", levels)
+            else -> Verdict(a.tone, "", a.headline)
+        }
     }
 
     /** Ядрото на FX.entryAdvice: dir, входа на модела, първоначалния и текущия стоп, целите. */

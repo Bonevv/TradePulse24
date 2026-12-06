@@ -18,7 +18,6 @@ class FeaturesTest {
         assertEquals("USD", z.currency)
         val half = Risk.size("EURUSD", 1.1000, 1.0980, 5000.0, 0.5, "USD") { null }!!
         assertTrue(near(half.lots, 0.12)) // 0,125 се закръгля надолу
-        assertTrue(Speech.sizing(z, 1.0).startsWith("Лот 0,25 при риск 1%"))
     }
 
     @Test fun riskSizingJpyGoldAndEurAccount() {
@@ -34,7 +33,6 @@ class FeaturesTest {
         // Малка сметка: дори 0,01 лота е над риска.
         val tiny = Risk.size("XAUUSD", 2000.0, 1950.0, 100.0, 1.0, "USD") { null }!!
         assertTrue(tiny.tooSmall && near(tiny.lots, 0.01))
-        assertTrue(Speech.sizing(tiny, 1.0).startsWith("Внимание"))
     }
 
     @Test fun targetSuggestions() {
@@ -178,22 +176,29 @@ class SignalNewsTest {
     private val pending = Signal("a", "s1-H1", strategyName = "Пробив", pair = "EURUSD", pairName = "EUR/USD", tf = "H1", tfLabel = "1 час", status = "pending", signalTime = now - 300,
         orders = listOf(Order(1, entry = 1.1000, stop = 1.0980, tp1 = 1.1040)))
 
+    private fun q(p: Double) = mapOf("EURUSD" to Quote(p, now))
+
+    /** Известието казва същото изречение като екрана — с лота за основната сметка (5 000 $, риск 1%, стоп 20 пипса → 0,25). */
     @Test fun singleNewSignalIsAnnouncedWithLot() {
-        val settings = Settings(balance = 5000.0, riskPct = 1.0)
-        val out = SignalNews.build(emptyList(), listOf(pending), now, settings, mapOf("EURUSD" to 1.0990)) { false }
+        val acc = Prop.create("p", "Лична", null, 5000.0, "USD", 0, now - 86_400, 0.0, "", now - 86_400).copy(riskPct = 1.0)
+        val main = Prop.status(acc, TradeBook(), q(1.0990), now, MyRules())
+        val out = SignalNews.build(emptyList(), listOf(pending), now, Settings(), q(1.0990), main = main) { false }
         val (a, keys) = out.single()
         assertEquals("sig:a:new", a.key); assertEquals(listOf("sig:a:new"), keys)
-        assertTrue(a.speak); assertTrue(a.speech, a.speech.contains("Лот 0,25 при риск 1%"))
+        assertTrue(a.speak); assertTrue(a.speech, a.speech.contains("Сложи Buy Stop 0,25 лота на 1,1."))
+        // Без сметка — без лот.
+        val bare = SignalNews.build(emptyList(), listOf(pending), now, Settings(), q(1.0990)) { false }.single().first
+        assertTrue(bare.speech, bare.speech.contains("Сложи Buy Stop на 1,1."))
         // Вече обявено — нищо.
-        assertTrue(SignalNews.build(emptyList(), listOf(pending), now, settings, emptyMap()) { it == "sig:a:new" }.isEmpty())
+        assertTrue(SignalNews.build(emptyList(), listOf(pending), now, Settings(), emptyMap()) { it == "sig:a:new" }.isEmpty())
     }
 
     @Test fun lateFillSaysDoNotEnter() {
         val open = pending.copy(status = "open", dir = 1, fillPrice = 1.1000, fillTime = now - 600, stop = 1.0980, stop0 = 1.0980, tp1 = 1.1040)
-        val (a, _) = SignalNews.build(listOf(pending), listOf(open), now, Settings(), mapOf("EURUSD" to 1.1015)) { false }.single()
+        val (a, _) = SignalNews.build(listOf(pending), listOf(open), now, Settings(), q(1.1015)) { false }.single()
         assertTrue(a.speech, a.speech.contains("Късно — не влизай"))
-        val (b, _) = SignalNews.build(listOf(pending), listOf(open), now, Settings(), mapOf("EURUSD" to 1.1001)) { false }.single()
-        assertTrue(b.speech, b.speech.contains("Може — влез сега"))
+        val (b, _) = SignalNews.build(listOf(pending), listOf(open), now, Settings(), q(1.1001)) { false }.single()
+        assertTrue(b.speech, b.speech.contains("Купи сега"))
     }
 
     @Test fun closedTradesAreSilentByDefault() {

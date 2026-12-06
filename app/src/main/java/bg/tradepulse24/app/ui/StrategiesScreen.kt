@@ -4,23 +4,31 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,16 +37,38 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import bg.tradepulse24.engine.Catalog
 import bg.tradepulse24.engine.CatalogEntry
 import bg.tradepulse24.engine.Instruments
+import bg.tradepulse24.engine.Odds
 import bg.tradepulse24.engine.PairEval
+import kotlin.math.floor
 
 private data class Row3(val key: String, val entry: CatalogEntry, val eval: PairEval)
 
 private fun statusColor(status: String) = when (status) { "suitable" -> Buy; "watch" -> Info; "random", "unstable", "few" -> Warn; else -> Sell }
+
+/** Вероятност в цели проценти, закръглена надолу (не надценява; „65%“ значи поне 65%) и без „0%“ и „100%“: статистиката не дава сигурност. */
+internal fun chanceInt(p: Double) = floor(p * 100).toInt().coerceIn(1, 99)
+internal fun chancePct(p: Double) = "${chanceInt(p)}%"
+
+/** Шансът след TRADES сделки да си на минус — допълва показания „% за плюс“ до 100. */
+private fun lossPct(after: Double) = "${100 - chanceInt(after)}%"
+
+/** ≥ 80% — зелено, ≥ 65% (прагът за препоръка) — синьо, ≥ 50% — жълто, под 50% — червено. */
+internal fun chanceColor(p: Double) = when { p >= 0.8 -> Buy; p >= Odds.GOOD -> Info; p >= 0.5 -> Warn; else -> Sell }
+
+private fun pairName(pair: String) = Instruments.get(pair)?.name ?: pair
+
+/** „USD/JPY“ без пренасяне на нов ред след „/“ (за редове, които се пренасят). */
+private fun pairNoBreak(pair: String) = pairName(pair).replace("/", "/\u2060")
 
 @Composable
 fun StrategiesScreen(state: UiState, vm: MainViewModel) {
@@ -48,28 +78,21 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
     var pair by rememberSaveable { mutableStateOf("") }
     val style = state.settings.tradeStyle
     val ranked = remember(catalog, style) { catalog.ranked(style) }
-    val rows = remember(catalog) {
-        val order = ranked.withIndex().associate { it.value to it.index }
-        catalog.entries.flatMap { e -> e.pairs.map { p -> Row3("${e.id}|${p.pair}", e, p) } }
-            .sortedWith(compareBy({ order[it.key] ?: Int.MAX_VALUE }, { -(it.eval.bench?.z ?: -9.0) }))
-    }
+    val recommended = remember(catalog, style) { catalog.recommended(style) }
     val approved = remember(catalog) { catalog.approved.toSet() }
+    // „Само одобрени“ — без двойниците (различни имена, еднакви сделки), както в сравнението.
+    val unique = remember(catalog) { catalog.ranked().toSet() }
+    // Одобрените — от най-вероятно печелившата; след тях неодобрените — по теста срещу случайни входове.
+    val rows = remember(catalog) {
+        catalog.entries.flatMap { e -> e.pairs.map { p -> Row3("${e.id}|${p.pair}", e, p) } }
+            .sortedWith(compareBy({ if (it.key in approved) 0 else 1 }, { if (it.key in approved) -(catalog.chance(it.key)?.edge ?: -1.0) else 0.0 }, { -(it.eval.bench?.z ?: -9.0) }))
+    }
     val shown = rows.filter { r ->
-        (!onlyApproved || r.key in approved) && (!onlyMine || r.key in state.selection) && (pair.isEmpty() || r.eval.pair == pair) && catalog.styleOk(r.entry.id, style)
+        (!onlyApproved || r.key in unique) && (!onlyMine || r.key in state.selection) && (pair.isEmpty() || r.eval.pair == pair) && catalog.styleOk(r.entry.id, style)
     }.take(400)
+    val recSet = recommended.toSet()
     LazyVerticalGrid(GridCells.Adaptive(360.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        fullLine("intro") {
-            Panel {
-                Text("Следиш ${state.selection.size} комбинации", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                StylePicker(style) { vm.setStyle(it) }
-                Hint("Одобрени са само комбинации, които в историческия тест печелят по-добре от случайни входове със същия дял покупки (z ≥ 1,65), печелят и в първия, и в последния (отделен) период и остават на плюс при двоен спред, приплъзване и суап. Тестът е върху минали данни — не е гаранция.")
-                Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.setSelection(catalog.defaults(style = style).toSet()) }) { Text("Топ ${minOf(15, ranked.size)}") }
-                    OutlinedButton(onClick = { vm.setSelection(ranked.toSet()) }) { Text("Всички одобрени (${ranked.size})") }
-                    OutlinedButton(onClick = { vm.setSelection(emptySet()) }) { Text("Нищо") }
-                }
-            }
-        }
+        fullLine("compare") { ComparePanel(state, vm, catalog, style, ranked, recommended) }
         fullLine("filters") {
             Column {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -80,31 +103,198 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
                     FilterChip(pair.isEmpty(), { pair = "" }, label = { Text("Всички") })
                     for (i in Instruments.ALL) FilterChip(pair == i.key, { pair = if (pair == i.key) "" else i.key }, label = { Text(i.name) })
                 }
-                Hint("Показани: ${shown.size}")
+                Hint("Показани: ${shown.size}" + if (onlyApproved) " · от най-вероятно печелившата" else "")
             }
         }
-        items(shown, key = { it.key }) { r -> StrategyCard(r, r.key in state.selection, r.key in approved) { vm.toggle(r.key) } }
+        items(shown, key = { it.key }) { r ->
+            val chance = catalog.chance(r.key)?.takeIf { r.key in approved }
+            val why = chance?.let { whyNot(r.key, r.entry, it.edge, r.key in ranked, recommended) }
+            StrategyCard(r, chance, why, r.key in recSet, r.key in state.selection, r.key in approved) { vm.toggle(r.key) }
+        }
     }
+}
+
+private class Group(val title: String, val keys: List<String>, val mine: Boolean = false)
+
+/** „6 комбинации · 4 инструмента“; ако от поне 4 над половината са на един инструмент — и колко („12 на XAU/USD“). */
+private fun spread(keys: Collection<String>): String {
+    val byPair = keys.groupingBy { it.substringAfter('|') }.eachCount()
+    val base = "${keys.size} ${if (keys.size == 1) "комбинация" else "комбинации"} · ${byPair.size} ${if (byPair.size == 1) "инструмент" else "инструмента"}"
+    val top = byPair.maxByOrNull { it.value } ?: return base
+    return if (keys.size >= 4 && byPair.size > 1 && top.value * 2 > keys.size) "$base · ${top.value}\u00A0на\u00A0${pairNoBreak(top.key)}" else base
+}
+
+/** Защо силна комбинация (поне Odds.GOOD) не е в препоръката — същите правила като Catalog.recommended. */
+private fun whyNot(key: String, entry: CatalogEntry, edge: Double, ranked: Boolean, recommended: List<String>): String? {
+    if (edge < Odds.GOOD || key in recommended) return null
+    if (!ranked) return "Еднакви сделки с друга комбинация — в сравнението се брои веднъж."
+    if (entry.provisional) return "Не е в препоръката: предварителна — тестът ѝ не е напълно чист."
+    val pair = key.substringAfter('|')
+    if (recommended.count { it.substringAfter('|') == pair } >= Odds.PER_PAIR) return "Не е в препоръката: вече има ${Odds.PER_PAIR} по-вероятни на\u00A0${pairNoBreak(pair)}."
+    if (recommended.size >= Odds.MAX) return "Не е в препоръката: вече има ${Odds.MAX} по-вероятни."
+    return null
+}
+
+/**
+ * „Коя е по-вероятно да печели“: групите (Препоръчаните / Топ 15 / Всички одобрени / Твоят избор) със средната вероятност —
+ * избират се с едно докосване; отдолу — препоръката по име. Статистика от минали данни, не прогноза.
+ */
+@Composable
+private fun ComparePanel(state: UiState, vm: MainViewModel, catalog: Catalog, style: String, ranked: List<String>, recommended: List<String>) {
+    val selection = state.selection
+    val top = ranked.take(15)
+    val groups = buildList {
+        if (recommended.isNotEmpty()) add(Group("★ Препоръчаните", recommended))
+        if (ranked.size > top.size) add(Group("Топ ${top.size}", top))
+        add(Group("Всички одобрени", ranked))
+        if (selection.isNotEmpty() && none { it.keys.toSet() == selection }) add(Group("Твоят избор", selection.toList(), mine = true))
+    }
+    val best = recommended.firstOrNull()?.let { key -> catalog.chance(key)?.let { key to it } }
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("🏆 Коя е по-вероятно да печели", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+            Why("Как се смята вероятността", explain(catalog, top), best?.let { (key, c) -> example(catalog, key, c) } ?: "")
+        }
+        Hint("Всяка одобрена комбинация е сравнена с всички ${catalog.prior.tested} тествани — с по-високите разходи и с поправка за късмета. Статистика от минали данни, не прогноза.")
+        Spacer(Modifier.height(6.dp))
+        StylePicker(style) { vm.setStyle(it) }
+        val choose: @Composable () -> Unit = {
+            Column {
+                Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Средна вероятност да е печеливша. Избери какво да следиш:", fontSize = 13.sp, color = Muted, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+                    if (selection.isNotEmpty()) TextButton(onClick = { vm.setSelection(emptySet()) }) { Text("Изчисти") }
+                }
+                for (g in groups) {
+                    val picked = g.mine || g.keys.toSet() == selection
+                    GroupRow(g.title, spread(g.keys), catalog.meanEdge(g.keys), picked, if (g.mine) null else ({ vm.setSelection(g.keys.toSet()) }))
+                }
+                if (selection.isEmpty()) Hint("Не следиш нищо — избери група или отметни карти отдолу.", Warn)
+                if (best != null) {
+                    // „Препоръчаните“ имат най-високия среден шанс от групите — тогава го казваме; иначе само правилата за избора им.
+                    val recMean = catalog.meanEdge(recommended) ?: 0.0
+                    val highest = groups.filter { !it.mine && it.keys != recommended }.mapNotNull { catalog.meanEdge(it.keys) }.all { recMean >= it - 0.005 }
+                    Text("👉 Най-разумно: ★ Препоръчаните — всяка поне ${chancePct(Odds.GOOD)}, без „предварителни“ и най-много ${Odds.PER_PAIR} на инструмент." +
+                        if (highest && groups.size > 1) " Повече комбинации дават повече сигнали, но по-нисък среден шанс." else "",
+                        color = Info, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp))
+                } else Hint("За този стил няма комбинация с поне ${chancePct(Odds.GOOD)} и чист тест — по подразбиране се следят най-вероятните 5.", Warn)
+            }
+        }
+        val list: @Composable () -> Unit = {
+            Column {
+                Text("★ Препоръката, от най-вероятната:", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+                recommended.forEachIndexed { i, key -> RecRow(i + 1, key, catalog) }
+                val after = recommended.mapNotNull { catalog.chance(it)?.after }.maxOrNull() ?: 0.5
+                Hint("Дори при най-добрата от тях остава ${lossPct(after)} шанс след ${Odds.TRADES} сделки да си на минус — затова рискът на сделка е малък.")
+            }
+        }
+        BoxWithConstraints {
+            if (maxWidth >= 720.dp && best != null) Row {
+                Box(Modifier.weight(1f)) { choose() }
+                Spacer(Modifier.width(24.dp))
+                Box(Modifier.weight(1f)) { list() }
+            } else Column {
+                choose()
+                if (best != null) list()
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupRow(title: String, sub: String, edge: Double?, picked: Boolean, onPick: (() -> Unit)?) {
+    val base = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+    Row((if (onPick != null) base.selectable(picked, onClick = onPick, role = Role.RadioButton) else base).padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = picked, onClick = null, modifier = Modifier.padding(start = 4.dp, end = 10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 19.sp)
+            Text(sub, fontSize = 12.sp, color = Muted, lineHeight = 16.sp)
+            if (edge != null) LinearProgressIndicator(progress = { edge.toFloat() }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(6.dp),
+                color = chanceColor(edge), trackColor = MaterialTheme.colorScheme.surfaceVariant, drawStopIndicator = {})
+        }
+        Text(edge?.let(::chancePct) ?: "—", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = edge?.let(::chanceColor) ?: Muted,
+            textAlign = TextAlign.End, modifier = Modifier.width(56.dp))
+    }
+}
+
+@Composable
+private fun RecRow(n: Int, key: String, catalog: Catalog) {
+    val entry = catalog.entry(key.substringBefore('|')) ?: return
+    val c = catalog.chance(key) ?: return
+    Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$n.", color = Muted, fontSize = 13.sp, modifier = Modifier.width(24.dp))
+        Column(Modifier.weight(1f)) {
+            Text(entry.name, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Hint("${pairName(key.substringAfter('|'))} · ${entry.tf} · ${chancePct(c.after)} за плюс след ${Odds.TRADES} сделки")
+        }
+        Spacer(Modifier.width(8.dp))
+        Pill(chancePct(c.edge), chanceColor(c.edge))
+    }
+}
+
+/** Обяснението зад „?“ — с числата от каталога, без твърдения, които данните не показват. */
+private fun explain(catalog: Catalog, top: List<String>): String {
+    val parts = mutableListOf(
+        "Всяка одобрена комбинация (стратегия + инструмент) е сравнена с всички ${catalog.prior.tested} тествани. Резултатът се мери след по-високите разходи " +
+            "от теста (двоен спред, приплъзване, суап) и спрямо разсейването на сделките ѝ — така честно се сравняват стратегии с малки и с големи печалби на сделка.",
+        "Поправка за късмета: при над хиляда теста някои излизат добре случайно. Затова резултатът на всяка се „свива“ към средното за всички — " +
+            "толкова повече, колкото по-малко сделки има.",
+        "„% да е печеливша“ — колко вероятно е истинският ѝ резултат да е над нулата. „% за плюс след ${Odds.TRADES} сделки“ — колко вероятно е сборът " +
+            "от следващите ${Odds.TRADES} сделки да е на плюс. Второто е по-близо до 50%: и печелившата стратегия има губещи серии.",
+        "„Одобрена“ значи, че е минала честния тест: печели повече от случайни входове със същия дял покупки (z ≥ 1,65), печели и в първия, и в последния " +
+            "(отделен) период и остава на плюс при двоен спред, приплъзване и суап. Одобрена не значи сигурна — процентът показва колко. " +
+            "Етикетът на картата (напр. „подходяща“) е от теста на самата комбинация, а процентът я сравнява с всички.",
+        "„Предварителна“ — правилата ѝ са добавени или преработени, след като историята вече е разгледана. Тестът ѝ не е напълно чист " +
+            "и процентът може да е завишен — затова в препоръката влизат само непредварителни.",
+    )
+    concentration(catalog, top)?.let { parts += it }
+    parts += "Статистика от минали данни, не прогноза — пазарът се променя."
+    return parts.joinToString("\n\n")
+}
+
+/** Ако над половината от Топ 15 са на един инструмент — колко и дали печелят главно от покупките (по данните от теста). */
+private fun concentration(catalog: Catalog, top: List<String>): String? {
+    val (pair, keys) = top.groupBy { it.substringAfter('|') }.maxByOrNull { it.value.size } ?: return null
+    if (keys.size * 2 <= top.size) return null
+    val evals = keys.mapNotNull { catalog.evalOf(it) }
+    fun total(side: (PairEval) -> bg.tradepulse24.engine.Side?) = evals.sumOf { e -> side(e)?.let { it.trades * (it.avgR ?: 0.0) } ?: 0.0 }
+    val long = total { it.long }; val short = total { it.short }
+    val bias = if (long > 0 && long >= 2 * maxOf(short, 0.0)) " и печелят главно от покупките" else if (short > 0 && short >= 2 * maxOf(long, 0.0)) " и печелят главно от продажбите" else ""
+    return "${keys.size} от Топ ${top.size} са на ${pairName(pair)}$bias. Ако този пазар смени поведението си, могат да губят заедно — " +
+        "затова препоръката взема най-много ${Odds.PER_PAIR} на инструмент и до ${Odds.MAX} общо."
+}
+
+private fun example(catalog: Catalog, key: String, c: Odds.Chance): String {
+    val entry = catalog.entry(key.substringBefore('|'))
+    val e = catalog.evalOf(key)
+    return "„${entry?.name ?: key}“ (${pairName(key.substringAfter('|'))} · ${entry?.tf ?: ""}): ${chancePct(c.edge)} да е печеливша и ${chancePct(c.after)} за плюс " +
+        "след ${Odds.TRADES} сделки — тоест около ${lossPct(c.after)} шанс след ${Odds.TRADES} сделки пак да си на минус. " +
+        "Очаквано на сделка след поправката: ${signed(c.r)}R (в теста със стрес: ${signed(e?.stressR)}R)."
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StrategyCard(r: Row3, selected: Boolean, approved: Boolean, toggle: () -> Unit) {
+private fun StrategyCard(r: Row3, chance: Odds.Chance?, whyNot: String?, recommended: Boolean, selected: Boolean, approved: Boolean, toggle: () -> Unit) {
     var open by rememberSaveable(r.key) { mutableStateOf(false) }
     val e = r.eval
     Panel(Modifier.animateContentSize().clickable { open = !open }, border = if (selected) MaterialTheme.colorScheme.primary else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(r.entry.name, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                Text("${Instruments.get(e.pair)?.name ?: e.pair} · ${r.entry.tf} · ${if (r.entry.style == "swing") "суинг" else "дневна"}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                Text("${pairName(e.pair)} · ${r.entry.tf} · ${if (r.entry.style == "swing") "суинг" else "дневна"}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             }
             Checkbox(checked = selected, onCheckedChange = { toggle() })
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (recommended) Pill("★ препоръчана", Buy)
             Pill(e.label.ifEmpty { e.status }, statusColor(e.status))
-            Spacer(Modifier.width(6.dp))
             if (r.entry.provisional) Pill("предварителна", Warn)
         }
+        chance?.let { c ->
+            Text("🎯 ${chancePct(c.edge)} да е печеливша · ${chancePct(c.after)} за плюс след ${Odds.TRADES} сделки", color = chanceColor(c.edge),
+                fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        whyNot?.let { Hint(it, if (r.entry.provisional) Warn else Muted) }
         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Stat("Сделки", "${e.trades}")
             Stat("Средно", "${signed(e.avgR)}R", if ((e.avgR ?: 0.0) > 0) Buy else Sell)
@@ -112,6 +302,9 @@ private fun StrategyCard(r: Row3, selected: Boolean, approved: Boolean, toggle: 
             Stat("Със стрес", "${signed(e.stressR)}R", if ((e.stressR ?: -1.0) > 0) Buy else Sell)
         }
         if (open) {
+            chance?.let { Line("Очаквано на сделка", "${signed(it.r)}R", if (it.r > 0) Buy else Sell); Hint("След поправката за късмета — по-малко от теста, защото част от резултата там е случайност.") }
+            if (r.entry.provisional && chance != null) Hint("Предварителна: правилата ѝ са добавени или преработени, след като историята вече е разгледана — " +
+                "тестът ѝ не е напълно чист и процентът може да е завишен. Затова не влиза в препоръката.", Warn)
             Line("Печеливши", e.winRate?.let { num(it, 1) + "%" } ?: "—")
             Line("Profit factor", num(e.profitFactor))
             Line("t-статистика", num(e.tStat))
@@ -126,5 +319,23 @@ private fun StrategyCard(r: Row3, selected: Boolean, approved: Boolean, toggle: 
             r.entry.note?.let { Hint(it) }
             if (!approved && selected) Hint("Внимание: тази комбинация не мина честния тест.", Warn)
         }
+    }
+}
+
+/** Стил на търговия — тук е единственото място: избира кои стратегии се следят. */
+@Composable
+fun StylePicker(style: String, onPick: (String) -> Unit) {
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Стил:", color = Muted, fontSize = 13.sp)
+            FilterChip(style == "day", { onPick("day") }, label = { Text("Дневна") })
+            FilterChip(style == "swing", { onPick("swing") }, label = { Text("Суинг") })
+            FilterChip(style == "all", { onPick("all") }, label = { Text("И двете") })
+        }
+        Hint(when (style) {
+            "day" -> "Само дневни стратегии: влизане и излизане в рамките на деня."
+            "swing" -> "Само суинг: сделките се държат от няколко дни до седмици."
+            else -> "Дневни и суинг стратегии заедно."
+        })
     }
 }

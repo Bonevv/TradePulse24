@@ -58,7 +58,8 @@ class ScreensTest {
         val now = nowSeconds()
         val f = app.files
         val catalog = app.catalog
-        val first = catalog.defaults().first().split('|')
+        // Сигналът по USD/JPY в примера — от одобрена суинг комбинация (цените по-долу са за USD/JPY).
+        val first = "lib_supertrend_ema-H4|USDJPY".also { check(it in catalog.approved) }.split('|')
         val signals = listOf(
             Signal("s1", first[0], "Супертренд + EMA", first[1], "USD/JPY", "H4", "4 часа", "swing", "open", signalTime = now - 7200, orders = emptyList(),
                 why = "Цената затвори над Супертренда, а EMA 200 сочи нагоре.", dir = 1, fillPrice = 154.321, fillTime = now - 3600, stop = 153.5, stop0 = 153.5, tp1 = 155.9, tp2 = 157.2, exitRules = listOf("Стоп на входа след първа цел.")),
@@ -71,6 +72,7 @@ class ScreensTest {
         f.store.saveState(bg.tradepulse24.engine.PriceState(quotes = mapOf(
             "USDJPY" to bg.tradepulse24.engine.Quote(154.36, now - 300, "tiingo"), "XAUUSD" to bg.tradepulse24.engine.Quote(2646.2, now - 300, "tiingo"),
             "EURUSD" to bg.tradepulse24.engine.Quote(1.0850, now - 300, "tiingo")), updated = now - 300, source = "Tiingo"))
+        // Данни като от версия 4: сметката в Настройки, личен стоп в prop сметката, хартия без сметка — при пускане стават „Лична сметка“, „Моите правила“ и „На хартия“.
         bg.tradepulse24.engine.Settings.save(f.settings, f.settings().copy(balance = 5000.0, riskPct = 1.0, accountCurrency = "USD"))
         f.saveUpdate(bg.tradepulse24.engine.UpdateState(now - 600, bg.tradepulse24.engine.UpdateInfo(99, "TradePulse24 1.0.99", "Групи по инструмент, лот и цели.", "", "https://example.com/a.apk", 1)))
         writeAtomic(f.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now, MarketStatus(true, false, "Пазарът е отворен"), signals)))
@@ -132,7 +134,7 @@ class ScreensTest {
             acc("t5", t5, "USDJPY", -1, 155.2, 155.5, 0.2, now - d - 3600, now - d, -90.0),
         )
         val openOnAccounts = listOf(acc("f5", ftmo, "EURUSD", 1, 1.0820, 1.0790, 2.0, now - 3600))
-        val paper = bg.tradepulse24.engine.MyTrades.open(signals[0], 1, 154.33, 0.5, 153.5, 155.9, 157.2, now - 3000, "USD", paper = true)
+        val paper = bg.tradepulse24.engine.MyTrades.open(signals[0], 1, 154.33, 0.5, 153.5, 155.9, 157.2, now - 3000, "USD").copy(paper = true)
         book = book.copy(open = book.open + openOnAccounts + paper, closed = book.closed + accountTrades)
         f.saveTrades(book)
         f.saveChat(listOf(ChatMessage("user", "Какво да следя днес?"), ChatMessage("assistant", "Основното събитие е докладът за заетостта в САЩ в 15:30. Внимавай с отворената позиция по USD/JPY.")))
@@ -161,6 +163,10 @@ class ScreensTest {
         val panel = bg.tradepulse24.engine.ChartPanel("RSI(14)", listOf(bg.tradepulse24.engine.ChartLine("RSI(14)", rsi)), listOf(30.0, 50.0, 70.0))
         return s to d.copy(panels = listOf(panel))
     }
+
+    /** Промяна в настройките преди теста (след примерните данни). */
+    private fun settings(change: (bg.tradepulse24.engine.Settings) -> bg.tradepulse24.engine.Settings) =
+        bg.tradepulse24.engine.Settings.save(app.files.settings, change(app.files.settings()))
 
     /** Отваря страница от Настройки по заглавието ѝ. */
     private fun page(title: String) { compose.onAllNodesWithText(title)[0].performScrollTo().performClick(); compose.waitForIdle() }
@@ -200,21 +206,18 @@ class ScreensTest {
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignals() = shoot("phone-1-signals", Tab.SIGNALS, "Активни сигнали") { scrollTo("h-active") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNews() = shoot("phone-2-news", Tab.NEWS, "Нови работни места")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAsk() = shoot("phone-3-ask", Tab.ASK, "докладът за заетостта")
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategies() = shoot("phone-4-strategies", Tab.STRATEGIES, "Следиш")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategies() = shoot("phone-4-strategies", Tab.STRATEGIES, "Коя е по-вероятно да печели")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettings() = shoot("phone-5-settings", Tab.SETTINGS, "Цени и графики")
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalDetail() = shoot("phone-6-signal-detail", Tab.SIGNALS, "Примерни цели") {
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalDetail() = settings { it.copy(showDetails = true) }.let { shoot("phone-6-signal-detail", Tab.SIGNALS, "Примерни цели") {
         scrollTo("h-active")
         compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Примерни цели", substring = true)[0].performScrollTo()
-    }
+    } }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsUpdates() = shoot("phone-7-settings-updates", Tab.SETTINGS, "Изтегли и инсталирай") {
         page("Обновления")
-    }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsRisk() = shoot("phone-26-settings-risk", Tab.SETTINGS, "Пауза около важни новини") {
-        page("Риск и стил")
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNewsImpact() = shoot("phone-8-news-impact", Tab.NEWS, "Твой сигнал USD/JPY")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsWait() = shoot("phone-9-signal-news", Tab.SIGNALS, "Изчакай — след") { scrollTo("h-active") }
@@ -279,7 +282,7 @@ class ScreensTest {
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletCalendarWeek() = shoot("tablet-4-calendar-week", Tab.NEWS, "Тази седмица") {
         compose.onAllNodesWithText("Седмица")[0].performClick()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccounts() = shoot("phone-27-accounts", Tab.ACCOUNTS, "Днес можеш да загубиш още")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccounts() = shoot("phone-27-accounts", Tab.ACCOUNTS, "До дневния ти стоп")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccountFunded() = shoot("phone-28-account-funded", Tab.ACCOUNTS, "Път към скалиране") { scrollTo("a-acc-t5") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccountRules() = shoot("phone-29-account-rules", Tab.ACCOUNTS, "Дневна загуба") {
         compose.onAllNodesWithText("📋 Правила")[0].performScrollTo().performClick(); compose.waitForIdle()
@@ -287,7 +290,12 @@ class ScreensTest {
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneRulesHelp() = shoot("phone-30-rules-help", Tab.ACCOUNTS, "ПРИМЕР", dialog = true) {
         compose.onAllNodesWithText("📋 Правила")[0].performScrollTo().performClick(); compose.waitForIdle()
-        compose.onAllNodes(androidx.compose.ui.test.hasText("?") and androidx.compose.ui.test.hasClickAction())[2].performScrollTo().performClick()
+        compose.onAllNodesWithText("Дневна загуба")[0].performScrollTo(); compose.waitForIdle()
+        // „?“ на същия ред като „Дневна загуба“ (по височина), а не първият в картата.
+        val label = compose.onAllNodesWithText("Дневна загуба")[0].fetchSemanticsNode().boundsInRoot
+        val help = hasText("?") and androidx.compose.ui.test.hasClickAction()
+        val i = compose.onAllNodes(help).fetchSemanticsNodes().indexOfFirst { kotlin.math.abs(it.boundsInRoot.center.y - label.center.y) < label.height }
+        compose.onAllNodes(help)[i].performClick()
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccountsBottom() = shoot("phone-31-honest-balance", Tab.ACCOUNTS, "Честен баланс") { scrollTo("honest") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAddAccount() = shoot("phone-32-add-account", Tab.ACCOUNTS, "Нова prop сметка") {
@@ -307,7 +315,7 @@ class ScreensTest {
         compose.waitForIdle()
         compose.onAllNodesWithText("Предложено", substring = true)[0].performScrollTo()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalLots() = shoot("phone-34-signal-lots", Tab.SIGNALS, "Лот по сметки") {
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalLots() = settings { it.copy(showDetails = true) }.let { shoot("phone-34-signal-lots", Tab.SIGNALS, "Лот по сметки") {
         scrollTo("h-active")
         compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
         compose.waitForIdle()
@@ -315,11 +323,40 @@ class ScreensTest {
         compose.waitForIdle()
         compose.onAllNodes(hasScrollToKeyAction())[0].performScrollToNode(hasText("Пулс: обясни"))
         compose.waitForIdle()
-    }
+    } }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStatus() = shoot("phone-35-status", Tab.SETTINGS, "временно ограничен до") {
         page("Състояние"); compose.onAllNodesWithText("Google News е неофициален", substring = true)[0].performScrollTo()
     }
-    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletAccounts() = shoot("tablet-5-accounts", Tab.ACCOUNTS, "Днес можеш да загубиш още")
-    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали")
+    // ——— Версия 5 ———
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneFirstSteps() = shoot("phone-36-first-steps", Tab.SIGNALS, "Първи стъпки")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneVerdict() = settings { it.copy(rulesChosen = true, newsGuardMinutes = 0) }.let {
+        shoot("phone-37-verdict", Tab.SIGNALS, "лота сега") { scrollTo("h-active") }
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMyRules() = shoot("phone-38-my-rules", Tab.ACCOUNTS, "Спри след губещи сделки за деня") {
+        compose.onAllNodesWithText("Промени")[0].performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("Риск на сделка")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phonePath() = shoot("phone-39-path", Tab.ACCOUNTS, "По правилата") {
+        scrollTo("path")
+        compose.onAllNodesWithText("Резултати")[0].performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("По правилата")[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phonePaperAccount() = shoot("phone-40-paper-account", Tab.ACCOUNTS, "На хартия — без истински пари") {
+        compose.onAllNodes(hasScrollToKeyAction())[0].performScrollToNode(hasText("На хартия — без истински пари", substring = true))
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAddPaper() = shoot("phone-41-add-paper", Tab.ACCOUNTS, "Нова сметка на хартия") {
+        compose.onAllNodesWithText("＋ Добави")[0].performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("📝 На хартия")[0].performClick()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCompareHelp() = shoot("phone-42-compare-help", Tab.STRATEGIES, "Поправка за късмета", dialog = true) {
+        compose.onAllNodes(hasText("?") and androidx.compose.ui.test.hasClickAction())[0].performClick()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyCards() = shoot("phone-43-strategy-cards", Tab.STRATEGIES, "за плюс след 30 сделки") { scrollTo("filters") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCompareMine() = settings { it.copy(tradeStyle = "swing", selected = setOf("lib_ha_trend-H4|XAUUSD", "lib_supertrend_ema-H4|USDJPY", "lib_bb_revert-H4|USDJPY")) }.let {
+        shoot("phone-44-compare-mine", Tab.STRATEGIES, "Твоят избор")
+    }
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletStrategies() = shoot("tablet-6-strategies", Tab.STRATEGIES, "Препоръката, от най-вероятната")
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletAccounts() = shoot("tablet-5-accounts", Tab.ACCOUNTS, "Моите правила")
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали") { scrollTo("h-active") }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletNews() = shoot("tablet-2-news", Tab.NEWS, "Нови работни места")
 }

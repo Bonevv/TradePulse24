@@ -62,26 +62,60 @@ data class Catalog(
         selected.mapNotNull { key -> key.split('|').takeIf { it.size == 2 && byId.containsKey(it[0]) }?.let { it[0] to it[1] } }
             .groupBy({ it.first }, { it.second }).mapValues { (_, v) -> v.distinct().sorted() }
 
-    /** Всички одобрени от честния тест, без двойници (различни имена, еднакви сделки), подредени по сила спрямо случайните входове. */
+    /** Общото разпределение от всички тествани комбинации и шансът на всяка (виж Odds) — смятат се веднъж. */
+    val prior: Odds.Prior by lazy { Odds.prior(this) }
+    private val chances: Map<String, Odds.Chance> by lazy {
+        entries.flatMap { e -> e.pairs.mapNotNull { p -> Odds.chance(p, prior)?.let { "${e.id}|${p.pair}" to it } } }.toMap()
+    }
+    fun chance(key: String): Odds.Chance? = chances[key]
+
+    /** Средната вероятност на група комбинации — какъв дял от тях вероятно наистина печели (null — няма оценка). */
+    fun meanEdge(keys: Collection<String>): Double? = keys.mapNotNull { chances[it]?.edge }.takeIf { it.isNotEmpty() }?.average()
+
+    /** Всички одобрени от честния тест, без двойници (различни имена, еднакви сделки), от най-вероятно печелившата. */
     fun ranked(style: String = "all"): List<String> {
         val seen = HashSet<String>()
         return approved.filter { key ->
             val (id, pair) = key.split('|')
             val e = eval(id, pair) ?: return@filter false
-            styleOk(id, style) && seen.add("$pair|${e.trades}|${e.avgR}|${e.winRate}|${e.profitFactor}")
-        }.sortedWith(compareBy({ if (status(it) == "suitable") 0 else 1 }, { -(evalOf(it)?.bench?.z ?: 0.0) }))
+            styleOk(id, style) && seen.add(twin(e))
+        }.sortedWith(compareBy({ -(chance(it)?.edge ?: -1.0) }, { -(evalOf(it)?.bench?.z ?: 0.0) }))
     }
 
-    /** По подразбиране — най-силните 15 за избрания стил, за да не залива със сигнали. */
-    fun defaults(limit: Int = 15, style: String = "all"): List<String> = ranked(style).take(limit)
+    /**
+     * Препоръчаните за стила, от най-вероятната: вероятност поне Odds.GOOD, без „предварителните“ (правилата им са добавени
+     * или преработени, след като историята вече е разгледана — тестът им не е чист и процентът може да е завишен),
+     * най-много Odds.PER_PAIR на инструмент и Odds.MAX общо — за да не зависи всичко от един пазар (напр. само от златото).
+     */
+    fun recommended(style: String = "all"): List<String> {
+        val perPair = HashMap<String, Int>()
+        val out = ArrayList<String>()
+        for (key in ranked(style)) {
+            if (out.size >= Odds.MAX || (chance(key)?.edge ?: 0.0) < Odds.GOOD) break
+            if (byId[key.substringBefore('|')]?.provisional == true) continue
+            val pair = key.substringAfter('|')
+            if ((perPair[pair] ?: 0) >= Odds.PER_PAIR) continue
+            perPair[pair] = (perPair[pair] ?: 0) + 1
+            out.add(key)
+        }
+        return out
+    }
+
+    /** По подразбиране — препоръчаните (ако за стила няма — най-вероятните 5), за да не залива със сигнали. */
+    fun defaults(style: String = "all"): List<String> = recommended(style).ifEmpty { ranked(style).take(5) }
+
+    /** Най-вероятните N за стила — бутонът „Топ 15“. */
+    fun top(limit: Int = 15, style: String = "all"): List<String> = ranked(style).take(limit)
 
     /** "day" — дневна търговия, "swing" — суинг (дни до седмици), "all" — и двете. */
     fun styleOk(id: String, style: String): Boolean = style == "all" || (byId[id.substringBefore('|')]?.style ?: "day") == style
 
     fun evalOf(key: String): PairEval? = key.split('|').takeIf { it.size == 2 }?.let { eval(it[0], it[1]) }
-    private fun status(key: String) = evalOf(key)?.status ?: ""
 
     companion object {
+        /** Двойници: различни имена с еднакви сделки на същия инструмент. */
+        fun twin(e: PairEval) = "${e.pair}|${e.trades}|${e.avgR}|${e.winRate}|${e.profitFactor}"
+
         fun load(text: String? = Catalog::class.java.getResource("/catalog.json")?.readText()): Catalog =
             if (text == null) Catalog() else JSON.decodeFromString(serializer(), text)
     }

@@ -66,7 +66,7 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
         Box(modifier) {
             if (state.chartSignal != null) ChartScreen(state, vm)
             else when (tab) {
-                Tab.SIGNALS -> SignalsScreen(state, vm, openSettings = { tabFlow.value = Tab.SETTINGS }, openAsk = { tabFlow.value = Tab.ASK })
+                Tab.SIGNALS -> SignalsScreen(state, vm, openSettings = { tabFlow.value = Tab.SETTINGS }, openAsk = { tabFlow.value = Tab.ASK }, openAccounts = { tabFlow.value = Tab.ACCOUNTS })
                 Tab.ACCOUNTS -> AccountsScreen(state, vm)
                 Tab.NEWS -> NewsScreen(state, vm)
                 Tab.ASK -> AskScreen(state, vm)

@@ -39,7 +39,7 @@ object Speech {
 
     data class Text(val title: String, val body: String, val speech: String)
 
-    /** extra — например „Лот 0,15 при риск 1%“, добавя се към новите сигнали и входовете. */
+    /** extra — изречението „какво да направиш“ (напр. „Купи 0,15 лота сега“), добавя се към новите сигнали и входовете. */
     fun event(e: SignalEvent, now: Long, extra: String = ""): Text {
         val s = e.signal
         val name = s.pairName.ifEmpty { s.pair }
@@ -84,14 +84,6 @@ object Speech {
         val spoken = events.filter(speak).joinToString(" ") { e -> event(e, now, extra(e.signal)).speech.replace("Нов сигнал за $name.", "Нов сигнал.").replace(" за $name", "") }
         val intro = "$name: " + parts.joinToString(" и ") + "." + if (conflict) " Внимание: сигналите са в различни посоки." else ""
         return Text(title, (if (conflict) "⚠ Сигнали в различни посоки\n" else "") + body, if (spoken.isBlank()) "" else "$intro $spoken")
-    }
-
-    fun sizing(z: Sizing?, riskPct: Double): String {
-        if (z == null) return ""
-        val lots = BigDecimal(z.lots).setScale(2, RoundingMode.HALF_UP).toPlainString().replace('.', ',')
-        val money = BigDecimal(z.actualRisk).setScale(0, RoundingMode.HALF_UP).toPlainString()
-        return if (z.tooSmall) "Внимание: дори 0,01 лота рискува $money ${z.currency}, повече от ${r(riskPct)}%"
-        else "Лот $lots при риск ${r(riskPct)}% ($money ${z.currency})"
     }
 
     private fun eventName(e: CalendarEvent) = e.titleBg.ifEmpty { e.title }

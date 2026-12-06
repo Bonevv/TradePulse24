@@ -43,8 +43,15 @@ data class MyTrade(
     /** В коя от „Моите сметки“ е сделката (null — без сметка). */
     val account: String? = null,
     val accountName: String = "",
-    /** На хартия: само се следи, не влиза в баланса на сметките и в риска. */
+    /** На хартия (в сметка „на хартия“): само за упражнение — не влиза в истинските сметки и в общия резултат. */
     val paper: Boolean = false,
+    /** Лотът, предложен от пазача при входа (null — нямаше предложение), и рискът на сделка в % тогава — за „по правилата“ и „Пътят“. */
+    val suggestedLots: Double? = null,
+    val riskPct: Double? = null,
+    /** Записана въпреки „не“ на пазача. */
+    val overrode: Boolean = false,
+    /** Резултатът на стратегията в R, когато сигналът приключи — за „ти срещу плана“. null — още не е приключил или е отменен. */
+    val planR: Double? = null,
 ) {
     val open: Boolean get() = status == "open"
 }
@@ -72,12 +79,15 @@ object MyTrades {
     fun load(file: File): TradeBook = runCatching { JSON.decodeFromString(TradeBook.serializer(), file.readText()) }.getOrDefault(TradeBook())
     fun save(file: File, book: TradeBook) = writeAtomic(file, JSON.encodeToString(TradeBook.serializer(), book))
 
-    /** Нова сделка по сигнал. Стопът и целите са предложени от сигнала, но потребителят може да ги промени. */
+    /**
+     * Нова сделка по сигнал. Стопът и целите са предложени от сигнала, но потребителят може да ги промени.
+     * В сметка „на хартия“ сделката е хартиена. suggested/riskPct/overrode — какво каза пазачът (за „по правилата“).
+     */
     fun open(signal: Signal, dir: Int, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, now: Long, currency: String, note: String = "",
-             account: PropAccount? = null, paper: Boolean = false): MyTrade =
-        MyTrade(Calendar.id(signal.id, "trade" + (account?.id ?: "") + (if (paper) "paper" else ""), now), signal.id, signal.strategy, signal.strategyName, signal.pair, signal.pairName.ifEmpty { Instruments.get(signal.pair)?.name ?: signal.pair },
+             account: PropAccount? = null, suggested: Double? = null, riskPct: Double? = null, overrode: Boolean = false): MyTrade =
+        MyTrade(Calendar.id(signal.id, "trade" + (account?.id ?: ""), now), signal.id, signal.strategy, signal.strategyName, signal.pair, signal.pairName.ifEmpty { Instruments.get(signal.pair)?.name ?: signal.pair },
             signal.tf, signal.tfLabel, dir, entry, lots, stop, tp1, tp2, now, stop?.let { abs(entry - it) }?.takeIf { it > 0 }, signal.stop, account?.currency ?: currency, note,
-            account = account?.id, accountName = account?.name.orEmpty(), paper = paper)
+            account = account?.id, accountName = account?.name.orEmpty(), paper = account?.paper == true, suggestedLots = suggested, riskPct = riskPct, overrode = overrode)
 
     /**
      * Активна сделка: входът е цената на изпълнение. Чакаща поръчка (влизаш сам, преди да се изпълни): входът е текущата цена,
@@ -110,6 +120,15 @@ object MyTrades {
         val p = pnl(t, price, quote)
         val done = t.copy(status = "closed", exitPrice = price, closedAt = now, exitReason = reason, money = p.money, r = p.r)
         return book.copy(open = book.open.filter { it.id != id }, closed = (listOf(done) + book.closed).take(3000))
+    }
+
+    /** Резултатът на стратегията (в R) за сделките, чийто сигнал приключи — и за вече затворените от теб. */
+    fun plan(book: TradeBook, signals: List<Signal>): TradeBook {
+        val done = signals.filter { it.status == "closed" && it.r != null }.associate { it.id to it.r!! }
+        if (done.isEmpty()) return book
+        fun fix(t: MyTrade) = if (t.planR == null) done[t.signalId]?.let { t.copy(planR = it) } ?: t else t
+        val next = book.copy(open = book.open.map(::fix), closed = book.closed.map(::fix))
+        return if (next == book) book else next
     }
 
     private fun touched(t: MyTrade, level: Double?, price: Double, profit: Boolean): Boolean {

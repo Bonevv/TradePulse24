@@ -83,11 +83,16 @@ data class Settings(
     val priceOff: Set<String> = emptySet(),
     /** OANDA: false = демо сметка (api-fxpractice), true = истинска сметка (api-fxtrade). */
     val oandaLive: Boolean = false,
-    /** Управление на риска: сметка, валута на сметката и риск на сделка в %. 0 = не е въведена. */
+    /** Старо (до версия 5): сметката от Настройки. При първото пускане става „Лична сметка“ в „Сметки“ (Migrate), а balance — 0. */
     val balance: Double = 0.0,
     val accountCurrency: String = "USD",
     val riskPct: Double = 1.0,
-    /** Гласови напомняния за „Моите сметки“ (дневен лимит, личен стоп, новини, теглене). */
+    /** „Моите правила“ (Сметки): рискът и стоповете за всички сметки; rulesChosen — избрал ли е потребителят как търгува. */
+    val rules: MyRules = MyRules(),
+    val rulesChosen: Boolean = false,
+    /** При сигнала: само изречението (false) или и подробностите — цени, лот по сметки, тест, защо (true). */
+    val showDetails: Boolean = false,
+    /** Гласови напомняния за „Моите сметки“ (лимити, личен стоп, новини, теглене) и вечерният преглед. */
     val speakProp: Boolean = true,
     /** Хранилище в GitHub за обновления ("собственик/име"); празно = това, от което е компилирано. */
     val updateRepo: String = "",

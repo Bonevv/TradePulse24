@@ -116,7 +116,7 @@ object Notifier {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(SIGNALS, "Сигнали", NotificationManager.IMPORTANCE_HIGH).apply { description = "Нови сигнали, входове, изходи, преместен стоп и моите сделки" })
         manager.createNotificationChannel(NotificationChannel(NEWS, "Новини", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Напомняния преди важни новини, резултати и важни заглавия" })
-        manager.createNotificationChannel(NotificationChannel(BRIEF, "Сутрешен обзор", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(BRIEF, "Обзор и прегледи", NotificationManager.IMPORTANCE_LOW).apply { description = "Сутрешен обзор, вечерен и седмичен преглед на сделките" })
     }
 
     private const val SPEAKING_ID = 7002
@@ -144,8 +144,8 @@ object Notifier {
 
     fun post(context: Context, a: Announcement) {
         if (!allowed(context)) return
-        val channel = when (a.kind) { "signal", "trade", "prop" -> SIGNALS; "brief" -> BRIEF; else -> NEWS }
-        val tab = when (a.kind) { "signal", "trade" -> "signals"; "prop" -> "accounts"; else -> "news" }
+        val channel = when (a.kind) { "signal", "trade", "prop" -> SIGNALS; "brief", "review" -> BRIEF; else -> NEWS }
+        val tab = when (a.kind) { "signal", "trade" -> "signals"; "prop", "review" -> "accounts"; else -> "news" }
         val intent = Intent(context, MainActivity::class.java).putExtra(EXTRA_TAB, tab).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(context, a.key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(context, channel)

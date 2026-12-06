@@ -30,6 +30,8 @@ import bg.tradepulse24.engine.MyTrades
 import bg.tradepulse24.engine.TradeBook
 import bg.tradepulse24.engine.AccountBook
 import bg.tradepulse24.engine.AiState
+import bg.tradepulse24.engine.Migrate
+import bg.tradepulse24.engine.MyRules
 import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropAccount
 import bg.tradepulse24.engine.aiClient
@@ -84,7 +86,12 @@ data class UiState(
     val accounts: AccountBook = AccountBook(),
     /** Състоянието на AI доставчиците — за екрана „Състояние“. */
     val aiState: AiState = AiState(),
+    /** „Първи стъпки“ → „Сметки“ с отворен формуляр за този вид сметка (prop, personal, paper). */
+    val addKind: String? = null,
 )
+
+/** Един ред от „Влязох“: сметката (null — без сметка), лотът и какво предложи пазачът (за „по правилата“ и „Пътят“). */
+data class Entered(val account: PropAccount?, val lots: Double, val suggested: Double? = null, val riskPct: Double? = null, val overrode: Boolean = false)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application.tp
@@ -99,9 +106,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.voice.warmUp()
     }
 
+    /** Данните от версия 4 са прехвърлени (сметката от Настройки → „Лична сметка“ и т.н.). */
+    @Volatile private var migrated = false
+
     fun load() = viewModelScope.launch {
         val s = withContext(Dispatchers.IO) {
             val files = app.files
+            // Веднъж при пускане, под ключа на цикъла. Ако цикълът върви, той прехвърля сам — в началото си.
+            if (!migrated && Cycle.LOCK.tryLock()) {
+                try { Migrate.run(files, nowSeconds()) } catch (_: Throwable) {} finally { Cycle.LOCK.unlock() }
+                migrated = true
+            }
             val settings = files.settings()
             UiState(
                 ready = true, now = nowSeconds(), run = files.run(), calendar = files.calendar(), headlines = files.headlines(), cycle = files.cycleState(),
@@ -123,7 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state.update { old -> s.copy(refreshing = old.refreshing, asking = old.asking, chatInfo = old.chatInfo, briefWorking = old.briefWorking, checking = old.checking, message = old.message,
             downloading = old.downloading, updateChecking = old.updateChecking, explaining = old.explaining,
-            chartSignal = old.chartSignal, chart = old.chart, chartLoading = old.chartLoading) }
+            chartSignal = old.chartSignal, chart = old.chart, chartLoading = old.chartLoading, addKind = old.addKind) }
     }
 
     /** Докато приложението е на екрана: обновява часовника всяка минута и пуска цикъл на 5 минути. */
@@ -264,7 +279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { delay(300); refresh(force = false, quiet = true) }
     }
 
-    /** Дневна / суинг / и двете. Ако с новия стил не остане нищо избрано — добавя най-силните за него. */
+    /** Дневна / суинг / и двете. Ако с новия стил не остане нищо избрано — добавя препоръчаните за него. */
     fun setStyle(style: String) {
         updateSettings { s ->
             val next = s.copy(tradeStyle = style)
@@ -357,16 +372,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun quote(pair: String): Double? = _state.value.prices.quotes[pair]?.price
 
-    /** „Влязох“: сделката се пази с връзка към сигнала, по който е влязъл потребителят. */
-    fun enterTrade(signal: Signal, dir: Int, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, note: String) =
-        enterTrades(signal, dir, entry, listOf(null to lots), stop, tp1, tp2, note, paper = false)
-
-    /** „Влязох“ в една или няколко сметки (всяка със свой лот) или на хартия. */
-    fun enterTrades(signal: Signal, dir: Int, entry: Double, entries: List<Pair<PropAccount?, Double>>, stop: Double?, tp1: Double?, tp2: Double?, note: String, paper: Boolean) {
+    /**
+     * „Влязох“ в една или няколко сметки (всяка със свой лот). Сделката в сметка „на хартия“ е хартиена.
+     * Без сметка: валутата е на основната сметка (или USD).
+     */
+    fun enterTrades(signal: Signal, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, note: String) {
         val now = nowSeconds()
-        val list = entries.map { (a, lots) -> MyTrades.open(signal, dir, entry, lots, stop, tp1, tp2, now, _state.value.settings.accountCurrency, note.trim(), a, paper) }
+        val cur = _state.value.accounts.main?.currency ?: "USD"
+        val list = entries.map { e -> MyTrades.open(signal, dir, entry, e.lots, stop, tp1, tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode) }
         val done = when {
-            paper -> "Записано на хартия — следя я, без да влиза в сметките."
+            list.all { it.paper } -> "Записано на хартия — следя я като истинска, но не влиза в истинските сметки."
             list.size > 1 -> "Записано в ${list.size} сметки — ще следя стопа и целите."
             else -> "Записано в „Моите сделки“ — ще следя стопа и целите."
         }
@@ -408,6 +423,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeAccount(id: String) = account(id, "Сметката е приключена.") { Prop.close(it, nowSeconds()) }
     fun reopenAccount(id: String) = account(id, "Сметката е активна отново.") { Prop.reopen(it, nowSeconds()) }
     fun rulesChecked(id: String) = account(id, "Записано: правилата са проверени днес.") { it.copy(rulesCheckedAt = nowSeconds()) }
+
+    /** Основната сметка: нейният лот е в изречението при сигнала, в известието и в гласа. */
+    fun setMain(id: String) = accounts("Основна сметка: ${_state.value.accounts.get(id)?.name.orEmpty()} — лотът при сигналите е за нея.") { it.copy(mainId = id) }
+
+    /** „Първи стъпки“ → „Сметки“ с формуляра за нова сметка от този вид. */
+    fun startAdd(kind: String) = _state.update { it.copy(addKind = kind) }
+    fun addShown() = _state.update { it.copy(addKind = null) }
+
+    // ---------------------------------------------------------------- моите правила
+
+    /** „Моите правила“: рискът, стоповете и паузата около новините — за всички сметки. Собственият риск на сметка остава. */
+    fun saveRules(rules: MyRules, newsMinutes: Int) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { Settings.save(app.files.settings, app.files.settings().copy(rules = rules, rulesChosen = true, newsGuardMinutes = newsMinutes)) }
+        say("Правилата са запазени — важат за всички сметки.")
+        load()
+    }
+
+    /** „Първи стъпки“: начинаещ или опитен. Изборът важи за всички сметки — и за тези със собствен риск. */
+    fun choosePreset(rules: MyRules) = viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) {
+                Cycle.LOCK.withLock {
+                    Settings.save(app.files.settings, app.files.settings().copy(rules = rules, rulesChosen = true))
+                    val b = app.files.accounts()
+                    if (b.accounts.any { it.riskPct != null }) app.files.saveAccounts(b.copy(accounts = b.accounts.map { it.copy(riskPct = null) }))
+                }
+            }
+            say("Избрано „${MyRules.name(rules)}“: риск ${Prop.pct(rules.riskPct)} на сделка във всички сметки. Промени в „Сметки“ → „Моите правила“.")
+        } catch (e: Throwable) {
+            say("Моите правила: " + (e.message ?: e.javaClass.simpleName))
+        }
+        load()
+    }
+
+    /** Всички сметки — по „Моите правила“ (без собствен риск). */
+    fun clearOwnRisk() = accounts("Всички сметки са по „Моите правила“.") { b -> b.copy(accounts = b.accounts.map { it.copy(riskPct = null) }) }
+
+    /** При сигнала: само изречението или и подробностите. */
+    fun showDetails(on: Boolean) = updateSettings { it.copy(showDetails = on) }
 
     /** Графиката на сигнала, по който е сделката (ако сигналът още е в списъка). */
     fun chartFor(t: MyTrade) {

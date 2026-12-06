@@ -112,7 +112,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                         Toggle("🔊 Глас включен", s.voiceOn) { v -> set { it.copy(voiceOn = v) }; if (!v) vm.stopSpeaking() }
                         Hint(if (s.voiceOn) "Докато говори, горе на екрана и в известието има бутон „Спри“." else "Гласът е изключен изцяло. Известията остават.", Muted)
                         Toggle("Чети сигналите", s.speakSignals) { v -> set { it.copy(speakSignals = v) } }
-                        Toggle("Чети напомнянията за сметките (лимит, личен стоп, новини, теглене)", s.speakProp) { v -> set { it.copy(speakProp = v) } }
+                        Toggle("Чети напомнянията за сметките (лимит, личен стоп, новини, теглене) и вечерния преглед", s.speakProp) { v -> set { it.copy(speakProp = v) } }
                         if (s.speakSignals) Column(Modifier.padding(start = 16.dp)) {
                             Toggle("нов сигнал (чакаща поръчка)", s.speakNew) { v -> set { it.copy(speakNew = v) } }
                             Toggle("вход — поръчката е изпълнена", s.speakFills) { v -> set { it.copy(speakFills = v) } }
@@ -148,27 +148,6 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                             FilterChip(s.eventImpact == "medium", { set { it.copy(eventImpact = "medium") } }, label = { Text("и средните") })
                         }
                         BatteryHint()
-                    }
-                }
-                SettingsPage.RISK -> {
-                    Panel {
-                        StylePicker(s.tradeStyle) { vm.setStyle(it) }
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Text("Сметка и риск на сделка", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        if (s.balance > 0) Line("Сметка", "${money(s.balance)} ${s.accountCurrency}")
-                        BalanceEditor(s.balance, s.accountCurrency) { balance, cur -> set { it.copy(balance = balance, accountCurrency = cur) } }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                            Text("Риск:", color = Muted, fontSize = 13.sp)
-                            for (p in listOf(0.25, 0.5, 1.0, 2.0)) FilterChip(kotlin.math.abs(s.riskPct - p) < 1e-9, { set { it.copy(riskPct = p) } }, label = { Text(bg.tradepulse24.engine.Speech.r(p) + "%") })
-                        }
-                        Hint("При всеки сигнал приложението смята лота: сметка × риск ÷ (стоп в пипсове × стойност на пипса). Пример: 5000 USD, 1% = 50 USD, стоп 20 пипса на EUR/USD → 0,25 лота. Минималната стъпка е 0,01 лота; спредът не е включен.")
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Text("Пауза около важни новини", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (m in listOf(0, 5, 15, 30)) FilterChip(s.newsGuardMinutes == m, { set { it.copy(newsGuardMinutes = m) } }, label = { Text(if (m == 0) "без" else "±$m мин") })
-                        }
-                        Hint(if (s.newsGuardMinutes > 0) "До ${s.newsGuardMinutes} мин преди и след важна (червена) новина за валутите на инструмента съветът „Може — влез“ става „Изчакай“: около новините цената скача и стоповете се удрят случайно."
-                            else "Съветът за вход не гледа новините.")
                     }
                 }
                 SettingsPage.UPDATES -> UpdatesPanel(state, vm)
