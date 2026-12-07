@@ -374,26 +374,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * „Влязох“ в една или няколко сметки (всяка със свой лот). Сделката в сметка „на хартия“ е хартиена.
-     * Без сметка: валутата е на основната сметка (или USD).
+     * Без сметка: валутата е на основната сметка (или USD). follow — „Следвай стратегията“.
      */
-    fun enterTrades(signal: Signal, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, note: String) {
+    fun enterTrades(signal: Signal, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, note: String, follow: Boolean) {
         val now = nowSeconds()
         val cur = _state.value.accounts.main?.currency ?: "USD"
-        val list = entries.map { e -> MyTrades.open(signal, dir, entry, e.lots, stop, tp1, tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode) }
+        val list = entries.map { e -> MyTrades.open(signal, dir, entry, e.lots, stop, tp1, tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode, follow) }
+        val levels = listOfNotNull(stop?.let { "стоп ${Speech.price(it, signal.pair)}" }, (tp1 ?: tp2)?.let { "цел ${Speech.price(it, signal.pair)}" }).joinToString(" и ")
+        val broker = if (levels.isEmpty()) "" else " Сложи и при брокера $levels."
         val done = when {
             list.all { it.paper } -> "Записано на хартия — следя я като истинска, но не влиза в истинските сметки."
-            list.size > 1 -> "Записано в ${list.size} сметки — ще следя стопа и целите."
-            else -> "Записано в „Моите сделки“ — ще следя стопа и целите."
+            list.size > 1 -> "Записано в ${list.size} сметки.$broker"
+            else -> "Записано в „Моите сделки“.$broker"
         }
         trades(done) { book -> list.fold(book) { b, t -> MyTrades.add(b, t) } }
     }
 
-    fun closeTrade(id: String, price: Double, reason: String) =
-        trades("Сделката е затворена и е в историята.") { MyTrades.close(it, id, price, nowSeconds(), reason, ::quote) }
+    /** Промяна на отворена сделка по id — върху текущия запис (цикълът може току-що да е затворил част). */
+    private fun trade(id: String, done: String, change: (MyTrade) -> MyTrade) =
+        trades(done) { book -> book.open.firstOrNull { it.id == id }?.let { MyTrades.update(book, change(it)) } ?: book }
 
-    fun updateTrade(t: MyTrade) = trades("Сделката е обновена.") { MyTrades.update(it, t) }
+    /** Ръчно затваряне — всички лотове или част. */
+    fun closeTrade(id: String, lots: Double, price: Double, reason: String) {
+        val all = _state.value.trades.open.firstOrNull { it.id == id }?.let { lots >= it.lots - 0.005 } ?: true
+        trades(if (all) "Сделката е затворена и е в историята." else "Затворени ${Speech.r(lots)} лота — останалите още се следят.") {
+            MyTrades.closeLots(it, id, lots, price, nowSeconds(), reason, ::quote)
+        }
+    }
+
+    fun editTrade(id: String, stop: Double?, tp1: Double?, tp2: Double?, lots: Double, follow: Boolean) =
+        trade(id, if (follow) "Следвам стратегията: стопът и целите са нейните." else "Сделката е обновена.") { MyTrades.edit(it, stop, tp1, tp2, lots, follow, nowSeconds()) }
+
+    /** Затворената от приложението сделка всъщност е отворена при брокера. */
+    fun reopenTrade(id: String) = trades("Върнах я отворена. Сама няма да я затварям, докато не смениш стопа или целите.") { book ->
+        val t = book.closed.firstOrNull { it.id == id }
+        MyTrades.reopen(book, id, t?.let { tr -> _state.value.run?.signals?.firstOrNull { it.id == tr.signalId } })
+    }
+
+    fun fixTrade(id: String, price: Double, reason: String) = trades("Изходът е поправен.") { MyTrades.fix(it, id, price, reason, ::quote) }
 
     fun deleteTrade(id: String) = trades("Сделката е изтрита.") { MyTrades.delete(it, id) }
+
+    fun autoClose(on: Boolean) = updateSettings { it.copy(autoClose = on) }
 
     // ---------------------------------------------------------------- моите сметки
 

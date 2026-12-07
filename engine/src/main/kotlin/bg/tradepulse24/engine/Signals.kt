@@ -15,8 +15,9 @@ data class Order(
     @SerialName("activate_after") val activateAfter: Long? = null,
 )
 
+/** Част от позицията на стратегията: тежест, цел, цена на затваряне (null — още е отворена) и кога е затворена. */
 @Serializable
-data class Part(val w: Double = 1.0, val tp: Double? = null, val px: Double? = null)
+data class Part(val w: Double = 1.0, val tp: Double? = null, val px: Double? = null, val at: Long? = null)
 
 @Serializable
 data class Signal(

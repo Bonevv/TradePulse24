@@ -52,6 +52,7 @@ import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.MyRules
 import bg.tradepulse24.engine.Order
+import bg.tradepulse24.engine.Payoff
 import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropStatus
 import bg.tradepulse24.engine.Risk
@@ -244,8 +245,14 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
             Pill(if (s.status == "open") "Отворена" else "Чакаща", if (s.status == "open") Info else Muted)
         }
         EnteredMark(s, state)
+        // Колко може да спечели: при стопа и при целта (с лота от основната сметка), колко често печели стратегията и средно на сделка.
+        val payoff = remember(verdict, eval) {
+            verdict?.plan?.takeIf { verdict.tone >= 0 }?.let { p -> Payoff.line(s.pair, p.dir, p.entry, p.stop, p.tp1, p.tp2, Payoff.half(s), p.sizing, eval, catalog.chance(s.key)) }
+        }
         if (verdict != null) Text(verdict.text.trim(), color = toneColor(verdict.tone), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 4.dp))
         else if (quote == null && state.trades.open.none { it.signalId == s.id }) Hint("Няма текуща цена — не мога да кажа дали още може да се влезе.", Warn)
+        if (payoff != null) Text("🎯 " + payoff.text, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp),
+            color = if (payoff.tone < 0) Warn else MaterialTheme.colorScheme.onSurfaceVariant)
         // Важни новини за валутите на инструмента: предстоящи до 4 ч. и излезли до 1 ч. — как засягат точно този сигнал.
         // Когато изречението вече е „изчакай новината“: накратко — не се повтаря; подробно — новината е в обяснението по-долу.
         val waitNews = verdict?.news == true
@@ -306,6 +313,7 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
                     if (s.status != "open" && s.orders.map { it.dir }.distinct().size > 1) Hint("Лотът е за първата поръчка; за другата — в „Влязох“.", Muted)
                 }
             }
+            if (payoff != null) Hint(payoff.detail, MaterialTheme.colorScheme.onSurfaceVariant)
             var entering by rememberSaveable(s.id + "in") { mutableStateOf(false) }
             FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { entering = !entering }, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Buy, contentColor = Color(0xFF0B1220))) { Text("✅ Влязох") }
@@ -313,7 +321,7 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
                 OutlinedButton(onClick = { vm.readSignal(s) }) { Text("🔊 Прочети") }
                 OutlinedButton(onClick = { vm.askAbout(s); openAsk() }) { Text("Пулс: обясни") }
             }
-            Hint("„Влязох“ записва сделката ти по този сигнал: следя печалбата, стопа и целите и напомням, ако стратегията излезе или премести стопа.", Muted)
+            Hint("„Влязох“ записва сделката ти по този сигнал: следя печалбата и я затварям в дневника при стопа или целта — по стратегията или по твоите нива. При брокера стопа и целта слагаш ти.", Muted)
             if (entering) EnterTradeForm(s, state, vm) { entering = false }
         }
     }

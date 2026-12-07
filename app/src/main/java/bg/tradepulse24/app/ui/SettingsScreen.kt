@@ -139,6 +139,9 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                     Panel {
                         Toggle("Известия за сигнали", s.notifySignals) { v -> set { it.copy(notifySignals = v) } }
                         Toggle("Известия за новини (напомняния и резултати)", s.notifyEvents) { v -> set { it.copy(notifyEvents = v) } }
+                        Toggle("Затваряй сделките от „Влязох“ сами в дневника (при стоп, цел или изход на стратегията)", s.autoClose) { v -> vm.autoClose(v) }
+                        Hint(if (s.autoClose) "Затварям ги по цените, които виждам, и пиша „🤖“ в историята — там можеш да поправиш изхода или да я върнеш отворена. При брокера стопа и целта слагаш ти."
+                            else "Изключено: само напомням, а затваряш ти с „Затвори“.", Muted)
                         Text("Напомняне преди новина", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             for (m in listOf(0, 5, 10, 15, 30)) FilterChip(s.eventMinutes == m, { set { it.copy(eventMinutes = m) } }, label = { Text(if (m == 0) "без" else "$m мин") })

@@ -15,7 +15,7 @@
   }
 
   function compact(sig, strat) {
-    const parts = (sig.parts || []).map((p) => ({ w: p.w, tp: num(p.tp), px: num(p.px) }));
+    const parts = (sig.parts || []).map((p) => ({ w: p.w, tp: num(p.tp), px: num(p.px), at: num(p.closed_at) }));
     return {
       id: sig.id, strategy: sig.strategy, strategy_name: sig.strategy_name, pair: sig.pair, pair_name: sig.pair_name,
       tf: sig.tf, tf_label: sig.tf_label, style: sig.style, status: sig.status, reason: sig.reason || null,

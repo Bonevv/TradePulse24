@@ -268,9 +268,14 @@ object Prop {
 
     // ——— Сметки ———
 
-    /** Сделките на сметката: на хартия — само хартиените, на истинска — само истинските. */
-    private fun trades(a: PropAccount, book: TradeBook) =
-        book.open.filter { it.account == a.id && it.paper == a.paper } to book.closed.filter { it.account == a.id && it.paper == a.paper }
+    /**
+     * Сделките на сметката: на хартия — само хартиените, на истинска — само истинските. Вторите са реализираните части по реда на затварянето:
+     * частично затворените (и на още отворени сделки) влизат в баланса в деня, в който са затворени.
+     */
+    private fun trades(a: PropAccount, book: TradeBook): Pair<List<MyTrade>, List<MyTrade>> {
+        val mine = { t: MyTrade -> t.account == a.id && t.paper == a.paper }
+        return book.open.filter(mine) to (book.open.filter(mine) + book.closed.filter(mine)).flatMap { it.pieces() }
+    }
 
     /** Промяна по баланса: затворена сделка (trade) или поправка / теглене. */
     private data class Move(val at: Long, val amount: Double, val trade: Boolean)
@@ -590,6 +595,12 @@ object Prop {
     // ——— Пазач пред „Влязох“ и лот за сметката ———
 
     private fun newsOn(a: PropAccount): Boolean = a.rules?.let { it.newsMinutes > 0 && (it.newsIn == "all" || (it.newsIn == "funded" && a.funded)) } ?: false
+
+    /** Напомнянето за новина при отворена сделка идва от правилата на фирмата (reminders) — MyTrades.reminders не го повтаря. */
+    fun newsCovered(a: PropAccount): Boolean = a.active && a.rules != null && newsOn(a)
+
+    /** Напомнянето за уикенда идва от правилата на фирмата (затваряне преди уикенда). */
+    fun weekendCovered(a: PropAccount): Boolean = a.active && a.funded && a.rules?.weekend.let { it == "funded_close" || it == "auto_close" }
 
     private fun touches(pair: String, currency: String): Boolean = Instruments.get(pair)?.currencies?.contains(currency) ?: false
 

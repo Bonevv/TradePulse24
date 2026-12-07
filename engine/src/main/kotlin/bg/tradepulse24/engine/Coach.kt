@@ -24,7 +24,7 @@ object Coach {
         t.risk == null -> "без стоп"
         t.overrode -> "въпреки „не“ на пазача"
         widened(t) -> "отдалечен стоп"
-        t.suggestedLots != null && t.lots > t.suggestedLots * 1.1 + 0.005 -> "лот ${Speech.r(t.lots)} при предложени ${Speech.r(t.suggestedLots)}"
+        t.suggestedLots != null && t.lots0 > t.suggestedLots * 1.1 + 0.005 -> "лот ${Speech.r(t.lots0)} при предложени ${Speech.r(t.suggestedLots)}"
         else -> null
     }
 

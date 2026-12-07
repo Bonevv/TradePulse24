@@ -121,12 +121,15 @@ object Entry {
 
     /**
      * Изречението при сигнала: какво да направиш сега (action) и с колко лота; levels — стопът и целта (само на екрана).
-     * tone: 1 — може, 0 — изчакай, −1 — не.
+     * tone: 1 — може, 0 — изчакай, −1 — не. news — „изчакай“ заради новина (тогава отделното предупреждение за нея е излишно);
+     * plan — поръчката и лотът (за „колко може да спечели“).
      */
-    /** news — „изчакай“ заради новина (тогава отделното предупреждение за нея е излишно). */
-    data class Verdict(val tone: Int, val icon: String, val action: String, val levels: String = "", val news: Boolean = false) {
+    data class Verdict(val tone: Int, val icon: String, val action: String, val levels: String = "", val news: Boolean = false, val plan: Plan? = null) {
         val text: String get() = "$icon $action$levels"
     }
+
+    /** Поръчката в изречението: посока, вход, стоп, цели и лотът от основната сметка (null — няма сметка или лотът е под 0,01). */
+    data class Plan(val dir: Int, val entry: Double, val stop: Double?, val tp1: Double?, val tp2: Double?, val sizing: Sizing?)
 
     /**
      * Едно изречение за сигнала — за екрана, известието и гласа. main — основната сметка (null — няма сметка и лотът не се казва);
@@ -135,41 +138,44 @@ object Entry {
     fun verdict(s: Signal, a: Advice, main: PropStatus?, check: ((Int, Double, Double?) -> GuardResult)?, many: Boolean = false): Verdict {
         when (a.kind) {
             Kind.LATE, Kind.STOPPED, Kind.VOID, Kind.TOO_CLOSE -> return Verdict(-1, "⛔", a.headline)
-            Kind.NEWS -> return Verdict(0, "⏳", a.headline, news = true)
             else -> {}
         }
-        main?.personalStop?.let { return Verdict(-1, "⛔", it.short) }
         fun p(v: Double?) = Speech.price(v, s.pair)
-        // Поръчките, които съветът предлага: посока, вход, стоп и вид (Buy, Buy Stop…).
-        data class Leg(val dir: Int, val entry: Double, val stop: Double?, val order: String, val target: Double?)
-        val legs = when {
-            s.status == "open" -> listOf(Leg(s.direction, a.level ?: s.fillPrice ?: return Verdict(a.tone, "", a.headline), s.stop ?: s.stop0,
-                a.order ?: orderName(s.direction, null, 0.0), listOfNotNull(s.tp1, s.tp2).firstOrNull { (it - (a.level ?: 0.0)) * s.direction > 0 }))
-            a.both -> s.orders.filter { it.entry != null }.map { Leg(it.dir, it.entry!!, it.stop, kindName(it.dir, it.type), it.tp1) }
+        // Поръчките, които съветът предлага: посока, вход, стоп, вид (Buy, Buy Stop…) и целите.
+        data class Leg(val dir: Int, val entry: Double, val stop: Double?, val order: String, val target: Double?, val target2: Double?)
+        val legs: List<Leg>? = when {
+            s.status == "open" -> (a.level ?: s.fillPrice)?.let { e ->
+                val target = listOfNotNull(s.tp1, s.tp2).firstOrNull { (it - (a.level ?: 0.0)) * s.direction > 0 }
+                listOf(Leg(s.direction, e, s.stop ?: s.stop0, a.order ?: orderName(s.direction, null, 0.0), target, s.tp2.takeIf { target != null && target == s.tp1 }))
+            }
+            a.both -> s.orders.filter { it.entry != null }.map { Leg(it.dir, it.entry!!, it.stop, kindName(it.dir, it.type), it.tp1, it.tp2) }
             else -> {
                 val d = if (a.order?.startsWith("Sell") == true) -1 else 1
-                val o = s.orders.firstOrNull { it.dir == d } ?: return Verdict(a.tone, "", a.headline)
-                listOf(Leg(d, a.level ?: o.entry ?: return Verdict(a.tone, "", a.headline), o.stop, a.order ?: kindName(d, o.type), o.tp1))
+                s.orders.firstOrNull { it.dir == d }?.let { o -> (a.level ?: o.entry)?.let { e -> listOf(Leg(d, e, o.stop, a.order ?: kindName(d, o.type), o.tp1, o.tp2)) } }
             }
         }
-        if (legs.isEmpty()) return Verdict(a.tone, "", a.headline)
+        fun plan(l: Leg, g: GuardResult?) = Plan(l.dir, l.entry, l.stop, l.target, l.target2, g?.sizing?.takeIf { !it.tooSmall })
+        if (a.kind == Kind.NEWS) return Verdict(0, "⏳", a.headline, news = true, plan = legs?.firstOrNull()?.let { plan(it, check?.invoke(it.dir, it.entry, it.stop)) })
+        main?.personalStop?.let { return Verdict(-1, "⛔", it.short) }
+        if (legs.isNullOrEmpty()) return Verdict(a.tone, "", a.headline)
         val checked = legs.map { it to check?.invoke(it.dir, it.entry, it.stop) }
-        checked.firstNotNullOfOrNull { it.second?.takeIf { g -> g.blocked } }?.let { g ->
-            val i = g.issues.first { it.level == "stop" }
+        checked.firstOrNull { it.second?.blocked == true }?.let { (l, g) ->
+            val i = g!!.issues.first { it.level == "stop" }
             val text = i.text.substringBefore(". ").removeSuffix(".")
-            return if (i.code == "news") Verdict(0, "⏳", "Изчакай — " + text.replaceFirstChar { it.lowercase() }, news = true) else Verdict(-1, "⛔", text)
+            return if (i.code == "news") Verdict(0, "⏳", "Изчакай — " + text.replaceFirstChar { it.lowercase() }, news = true, plan = plan(l, g)) else Verdict(-1, "⛔", text)
         }
         fun lots(g: GuardResult?) = g?.lots?.takeIf { it > 0 }?.let { " ${Speech.r(it)} лота" } ?: ""
         val who = if (many && main != null && checked.any { (it.second?.lots ?: 0.0) > 0 }) " (${main.account.name})" else ""
         val (l, g) = checked.first()
         val levels = (l.stop?.let { " · стоп ${p(it)}" } ?: "") + (l.target?.let { " · цел ${p(it)}" } ?: "")
+        val pl = plan(l, g)
         return when (a.kind) {
-            Kind.ENTER -> Verdict(1, "✅", "${if (l.dir > 0) "Купи" else "Продай"}${lots(g)} сега$who", levels)
+            Kind.ENTER -> Verdict(1, "✅", "${if (l.dir > 0) "Купи" else "Продай"}${lots(g)} сега$who", levels, plan = pl)
             Kind.PLACE -> if (a.both) Verdict(1, "✅", "Сложи " + checked.joinToString(" и ") { (x, y) -> "${x.order}${lots(y)} на ${p(x.entry)}" } + who,
-                " · която се задейства първа, отменя другата")
-                else Verdict(1, "✅", "Сложи ${l.order}${lots(g)} на ${p(l.entry)}$who", levels)
-            Kind.WAIT -> Verdict(0, "⏳", "Изчакай — ${l.order}${lots(g)} на ${p(l.entry)}$who", levels)
-            Kind.AGAINST -> Verdict(0, "⚠", "Цената тръгна към стопа — по-сигурно ${l.order}${lots(g)} на ${p(l.entry)}$who", levels)
+                " · която се задейства първа, отменя другата", plan = pl)
+                else Verdict(1, "✅", "Сложи ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl)
+            Kind.WAIT -> Verdict(0, "⏳", "Изчакай — ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl)
+            Kind.AGAINST -> Verdict(0, "⚠", "Цената тръгна към стопа — по-сигурно ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl)
             else -> Verdict(a.tone, "", a.headline)
         }
     }

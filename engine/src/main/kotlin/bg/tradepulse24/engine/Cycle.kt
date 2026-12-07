@@ -107,7 +107,8 @@ class Cycle(
         val quiet = settings.quiet(now)
         val selection = settings.selection(catalog)
         val items = catalog.items(selection)
-        val pairs = items.values.flatten().toSet()
+        // Цените — и за инструментите на отворените ми сделки (стратегията може вече да не е избрана, а сделката се следи).
+        val pairs = items.values.flatten().toSet() + files.trades().open.map { it.pair }
 
         fun announce(a: Announcement) {
             if (state.announced.containsKey(a.key)) return
@@ -161,9 +162,13 @@ class Cycle(
         val book = files.trades()
         val signals = files.run()?.signals.orEmpty()
         val planned = MyTrades.plan(book, signals)
-        val (checked, alerts) = if (planned.open.isNotEmpty()) MyTrades.check(planned, files.store.state().quotes, signals, now, settings.voiceOn && settings.speakSignals) else planned to emptyList()
+        val speakTrades = settings.voiceOn && settings.speakSignals
+        val (checked, alerts) = if (planned.open.isNotEmpty()) MyTrades.check(planned, files.store.state().quotes, signals, now, speakTrades,
+            settings.autoClose) { pair -> files.store.bars(pair, Bars.M15) } else planned to emptyList()
         if (checked != book) files.saveTrades(checked)
         alerts.forEach { announce(it) }
+        // Новина и уикенд за отворените сделки извън правилата на prop фирмите.
+        MyTrades.reminders(checked, files.accounts().accounts, files.calendar().events, now, speakTrades).forEach { announce(it) }
 
         // 2б. Моите сметки: лимити, „Моите правила“, теглене, скалиране, новини, уикенд; equity при нулирането на деня.
         val accounts = files.accounts()
