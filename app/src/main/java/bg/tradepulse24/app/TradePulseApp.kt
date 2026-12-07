@@ -108,13 +108,18 @@ class VoiceReceiver : android.content.BroadcastReceiver() {
 
 object Notifier {
     const val SIGNALS = "signals"
+    const val TRADES = "trades"
     const val NEWS = "news"
     const val BRIEF = "brief"
     const val EXTRA_TAB = "tab"
 
     fun channels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(SIGNALS, "Сигнали", NotificationManager.IMPORTANCE_HIGH).apply { description = "Нови сигнали, входове, изходи, преместен стоп и моите сделки" })
+        // Отделен канал за моите сделки и сметки (💼) — в Android им се слага различен звук и се виждат отделно от сигналите (📡).
+        manager.createNotificationChannel(NotificationChannel(TRADES, "💼 Моите сделки и сметки", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Сделките от „Влязох“: стоп, цели, затваряне, нов стоп на стратегията, новини и сигнали, които ги засягат; лимитите на сметките"
+        })
+        manager.createNotificationChannel(NotificationChannel(SIGNALS, "📡 Сигнали на стратегиите", NotificationManager.IMPORTANCE_HIGH).apply { description = "Нови сигнали, входове, изходи и преместен стоп на стратегиите, по които нямаш сделка" })
         manager.createNotificationChannel(NotificationChannel(NEWS, "Новини", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Напомняния преди важни новини, резултати и важни заглавия" })
         manager.createNotificationChannel(NotificationChannel(BRIEF, "Обзор и прегледи", NotificationManager.IMPORTANCE_LOW).apply { description = "Сутрешен обзор, вечерен и седмичен преглед на сделките" })
     }
@@ -144,7 +149,12 @@ object Notifier {
 
     fun post(context: Context, a: Announcement) {
         if (!allowed(context)) return
-        val channel = when (a.kind) { "signal", "trade", "prop" -> SIGNALS; "brief", "review" -> BRIEF; else -> NEWS }
+        val channel = when {
+            a.mine -> TRADES
+            a.kind == "signal" -> SIGNALS
+            a.kind == "brief" || a.kind == "review" -> BRIEF
+            else -> NEWS
+        }
         val tab = when (a.kind) { "signal", "trade" -> "signals"; "prop", "review" -> "accounts"; else -> "news" }
         val intent = Intent(context, MainActivity::class.java).putExtra(EXTRA_TAB, tab).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(context, a.key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -155,8 +165,8 @@ object Notifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(a.body))
             .setAutoCancel(true)
             .setContentIntent(pending)
-            .setCategory(if (a.kind == "signal" || a.kind == "trade" || a.kind == "prop") NotificationCompat.CATEGORY_RECOMMENDATION else NotificationCompat.CATEGORY_EVENT)
-            .setPriority(if (a.kind == "signal" || a.kind == "trade" || a.kind == "prop") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(if (a.kind == "signal" || a.mine) NotificationCompat.CATEGORY_RECOMMENDATION else NotificationCompat.CATEGORY_EVENT)
+            .setPriority(if (a.kind == "signal" || a.mine) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(a.key.hashCode(), n) }
     }

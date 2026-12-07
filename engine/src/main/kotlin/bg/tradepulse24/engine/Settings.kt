@@ -118,6 +118,9 @@ data class Settings(
 
     fun impactOk(impact: String): Boolean = impact == "high" || (eventImpact == "medium" && impact == "medium")
 
+    /** Общото напомняне преди новината ще дойде (то казва и как засяга моите сделки — отделно напомняне не трябва). */
+    fun remindsEvent(e: CalendarEvent): Boolean = notifyEvents && eventMinutes > 0 && !e.tentative && e.currency in Instruments.CURRENCIES && impactOk(e.impact)
+
     /** Моделите по доставчик: ръчните + старите полета за Groq и Gemini. */
     fun models(): Map<String, String> = aiModels + mapOf(AiClient.GROQ to groqModel, AiClient.GEMINI to geminiModel)
 

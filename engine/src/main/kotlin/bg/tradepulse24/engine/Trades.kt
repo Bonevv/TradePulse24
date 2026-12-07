@@ -445,13 +445,16 @@ object MyTrades {
     /**
      * Проверка при всяко обновяване на цените. auto — автоматично следене (виж track): затваря в дневника и казва какво да направиш при брокера.
      * Без него, както и за върната сделка (hold) — само напомняния: брокерът може да е затворил на друга цена и сделката се отбелязва ръчно.
-     * bars — 15-минутните свещи на инструмента.
+     * bars — 15-минутните свещи на инструмента. many — сметките са няколко: в известието пише за коя е.
+     * Всяко известие е „💼 Твоята сделка“ и гласът започва с „Твоята …“ — да е ясно, че е за сделка от „Влязох“, а не само сигнал.
      */
     fun check(book: TradeBook, quotes: Map<String, Quote>, signals: List<Signal>, now: Long, speak: Boolean,
-              auto: Boolean = false, bars: (String) -> List<Bar> = { emptyList() }): Pair<TradeBook, List<Announcement>> {
+              auto: Boolean = false, many: Boolean = false, bars: (String) -> List<Bar> = { emptyList() }): Pair<TradeBook, List<Announcement>> {
         val out = ArrayList<Announcement>()
         // Един сигнал в няколко сметки: едно напомняне с броя сметки, а не по едно за всяка.
         val groups = LinkedHashMap<String, Int>()
+        val ids = ArrayList<MutableList<String>>()
+        val accountOf = ArrayList<String>()
         val byId = signals.associateBy { it.id }
         val price = { p: String -> quotes[p]?.price }
         val cache = HashMap<String, List<Bar>>()
@@ -463,10 +466,15 @@ object MyTrades {
                 t = t.copy(alerts = t.alerts + key)
                 val group = "${t.signalId}|${t.paper}|$key"
                 val seen = groups[group]
-                if (seen != null) { groups[group] = seen + 1; return }
-                groups[group] = 1
-                val who = if (t.paper) "Сделка на хартия" else "Моята сделка"
-                out.add(Announcement("trade:${t.id}:$key", "trade", now, title.replaceFirst("Моята сделка", who), body, if (t.paper) speech.replaceFirst("Твоята", "Твоята хартиена") else speech, speak, true, t.pair))
+                if (seen != null) { ids[seen].add(t.id); return }
+                groups[group] = out.size
+                ids.add(mutableListOf(t.id))
+                accountOf.add(t.accountName)
+                val who = MyNews.MINE + if (t.paper) " Сделка на хартия" else " Твоята сделка"
+                val voice = if (t.paper) speech.replaceFirst("Твоята", "Твоята хартиена") else speech
+                val said = if (voice.isBlank() || voice.startsWith("Твоята")) voice
+                    else (if (t.paper) "Твоята сделка на хартия: " else "Твоята сделка: ") + voice.replaceFirstChar { it.lowercase() }
+                out.add(Announcement("trade:${t.id}:$key", "trade", now, title.replaceFirst("Моята сделка", who), body, said, speak, true, t.pair, about = listOf(t.id)))
             }
             val q = quotes[t.pair]
             val name = t.pairName
@@ -495,20 +503,32 @@ object MyTrades {
             // Стратегията, когато не я следвам: само напомняния за изхода и стопа ѝ.
             if (s != null && !mirrored) {
                 if (s.status == "closed" || s.status == "cancelled") {
-                    alert("exit", "Моята сделка · стратегията излезе от $name", "${t.strategyName}: ${Speech.reason(s.reason)}" + (s.r?.let { " · моделът ${Speech.r(it)}R" } ?: "") + ". Помисли дали да затвориш и ти.",
+                    val mine = if (auto && !t.held) " Твоите стоп и цели остават — следя ги." else ""
+                    alert("exit", "Моята сделка · стратегията излезе от $name", "${t.strategyName}: ${Speech.reason(s.reason)}" + (s.r?.let { " · моделът ${Speech.r(it)}R" } ?: "") + ". Помисли дали да затвориш и ти.$mine",
                         "Стратегията ${t.strategyName} излезе от сделката по $name. Помисли дали да затвориш и ти.")
                 } else if (s.status == "open" && s.stop != null && t.modelStop.let { it != null && abs(s.stop - it) > 1e-9 }) {
                     val key = "stop:" + Speech.price(s.stop, t.pair)
-                    alert(key, "Моята сделка · нов стоп за $name", "Стратегията премести стопа на ${Speech.price(s.stop, t.pair)} (твоят е ${Speech.price(t.stop, t.pair)}).",
-                        "Стратегията премести стопа по $name на ${Speech.price(s.stop, t.pair)}.")
+                    val to = Speech.price(s.stop, t.pair)
+                    val mineStop = Speech.price(t.stop, t.pair)
+                    // „Следвай стратегията“ без автоматичното следене — местиш го ти; „Моите нива“ (или върната) — твоят остава.
+                    val (what, said) = if (t.follow && !t.held) "Премести го при брокера и в „Стоп и цели“ (твоят е $mineStop)." to "Премести го при брокера."
+                        else "Ти следиш твоите нива — твоят стоп остава $mineStop. Ако искаш като стратегията: „Стоп и цели“ → „Следвай стратегията“." to "Твоят стоп остава $mineStop."
+                    alert(key, "Моята сделка · нов стоп за $name", "Стратегията премести стопа на $to. $what",
+                        "Стратегията премести стопа по $name на $to. $said")
                     t = t.copy(modelStop = s.stop)
                 } else if (s.status == "open" && t.modelStop == null && s.stop != null) t = t.copy(modelStop = s.stop)
             }
             t
         }
-        // Заглавията на групираните: „· 3 сметки“
-        val counts = groups.values.toList()
-        val grouped = out.mapIndexed { i, a -> counts.getOrNull(i)?.takeIf { it > 1 }?.let { a.copy(title = a.title + " · $it сметки") } ?: a }
+        // Заглавията на групираните: „· 3 сметки“; при една сметка (от няколко) — коя е.
+        val grouped = out.mapIndexed { i, a ->
+            val n = ids[i].size
+            when {
+                n > 1 -> a.copy(title = a.title + " · $n сметки", about = ids[i])
+                many && accountOf[i].isNotBlank() -> a.copy(body = "${accountOf[i]}: " + a.body)
+                else -> a
+            }
+        }
         return book.copy(open = open, closed = (done + book.closed).take(3000)) to grouped
     }
 
@@ -516,27 +536,31 @@ object MyTrades {
      * Напомняния за отворените истински сделки извън правилата на prop фирмите (тях ги напомня Prop.reminders):
      * важна новина до 20 мин за валута на сделката и петък следобед (по Ню Йорк) — уикендът с прескок покрай стопа.
      */
-    fun reminders(book: TradeBook, accounts: List<PropAccount>, events: List<CalendarEvent>, now: Long, speak: Boolean): List<Announcement> {
+    fun reminders(book: TradeBook, accounts: List<PropAccount>, events: List<CalendarEvent>, now: Long, speak: Boolean,
+                  covered: (CalendarEvent) -> Boolean = { false }): List<Announcement> {
         val byId = accounts.associateBy { it.id }
         val open = book.open.filter { !it.paper }
         if (open.isEmpty()) return emptyList()
         val out = ArrayList<Announcement>()
         fun names(l: List<MyTrade>) = l.map { it.pairName }.distinct().joinToString()
         val news = open.filter { t -> t.account?.let { byId[it] }?.let { !Prop.newsCovered(it) } ?: true }
-        for (e in events.filter { it.high && it.time in now..(now + 20 * 60) }) {
-            val hit = news.filter { Instruments.get(it.pair)?.currencies?.contains(e.currency) == true }
+        // Когато идва общото напомняне за новината (covered), то казва и как засяга сделките — отделно не трябва.
+        for (e in events.filter { it.high && it.time in now..(now + 20 * 60) && !covered(it) }) {
+            val hit = news.filter { Impact.sign(it.pair, e.currency) != 0 }
             if (hit.isEmpty()) continue
             val m = (e.time - now) / 60
-            out.add(Announcement("trades:news:${e.id}", "trade", now, "Новина след $m мин · ${e.currency}",
-                "${e.titleBg.ifEmpty { e.title }} в ${MarketTime.label(e.time, now)}: отворени ${names(hit)}. Около новината цената скача и стопът може да се изпълни по-лошо — не го мести по-близо.",
-                "След $m минути важна новина за ${e.currency}. Имаш отворена сделка по ${names(hit)}.", speak, true, hit.first().pair))
+            val how = MyNews.before(e, hit)
+            out.add(Announcement("trades:news:${e.id}", "trade", now, "${MyNews.MINE} Новина след $m мин · ${e.currency}",
+                "${e.titleBg.ifEmpty { e.title }} в ${MarketTime.label(e.time, now)}.\n" + how?.lines.orEmpty().joinToString("\n"),
+                "След $m минути важна новина за ${e.currency}. " + (how?.speech ?: "Имаш отворена сделка по ${names(hit)}."), speak, true, hit.first().pair, about = hit.map { it.id }))
         }
         val ny = java.time.Instant.ofEpochSecond(now).atZone(MarketTime.NEW_YORK)
         if (ny.dayOfWeek == java.time.DayOfWeek.FRIDAY && ny.hour in 13..16) {
             val weekend = open.filter { t -> t.account?.let { byId[it] }?.let { !Prop.weekendCovered(it) } ?: true }
-            if (weekend.isNotEmpty()) out.add(Announcement("trades:weekend:${ny.toLocalDate()}", "trade", now, "Петък · ${weekend.size} отворени " + (if (weekend.size == 1) "сделка" else "сделки"),
-                "${names(weekend)} остават през уикенда, ако не ги затвориш. В понеделник цената може да отвори с прескок покрай стопа — загубата тогава е по-голяма от плана. За суинг стратегиите това е нормално; реши сега, не в последната минута.",
-                "Петък е. Имаш ${weekend.size} отворени сделки. Реши дали да ги държиш през уикенда.", speak, true, weekend.first().pair))
+            if (weekend.isNotEmpty()) out.add(Announcement("trades:weekend:${ny.toLocalDate()}", "trade", now, "${MyNews.MINE} Петък · " + (if (weekend.size == 1) "1 отворена сделка" else "${weekend.size} отворени сделки"),
+                "${names(weekend)} " + (if (weekend.size == 1) "остава през уикенда, ако не я затвориш." else "остават през уикенда, ако не ги затвориш.") + " В понеделник цената може да отвори с прескок покрай стопа — загубата тогава е по-голяма от плана. За суинг стратегиите това е нормално; реши сега, не в последната минута.",
+                "Петък е. " + (if (weekend.size == 1) "Имаш отворена сделка. Реши дали да я държиш през уикенда." else "Имаш ${weekend.size} отворени сделки. Реши дали да ги държиш през уикенда."),
+                speak, true, weekend.first().pair, about = weekend.map { it.id }))
         }
         return out
     }

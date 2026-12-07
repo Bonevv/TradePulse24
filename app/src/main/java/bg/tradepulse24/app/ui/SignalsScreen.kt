@@ -124,8 +124,18 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
         if (state.cycle.log.isNotEmpty()) {
             fullLine("h-log") { SectionTitle("Последни съобщения") }
             fullLine("log") {
+                // „💼 Моите“ — само за сделките ми от „Влязох“ и сметките; „📡“ — сигнали, по които нямам сделка.
+                var onlyMine by rememberSaveable { mutableStateOf(false) }
+                val log = if (onlyMine) state.cycle.log.filter { it.mine } else state.cycle.log
                 Panel {
-                    state.cycle.log.take(15).forEachIndexed { i, a ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(!onlyMine, { onlyMine = false }, label = { Text("Всички", fontSize = 12.sp) })
+                        FilterChip(onlyMine, { onlyMine = true }, label = { Text("💼 Моите сделки", fontSize = 12.sp) })
+                    }
+                    Hint("💼 — засяга твоя сделка (какво да направиш при брокера). 📡 — само сигнал на стратегията, нямаш сделка по него.")
+                    Spacer(Modifier.height(6.dp))
+                    if (log.isEmpty()) Hint("Още няма съобщения за твоите сделки.", Muted)
+                    log.take(15).forEachIndexed { i, a ->
                         if (i > 0) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         Row(verticalAlignment = Alignment.Top) {
                             Text(MarketTime.label(a.time, state.now), color = Muted, fontSize = 12.sp, modifier = Modifier.width(64.dp))

@@ -56,19 +56,19 @@ object Speech {
                 "Поръчката за $name е изпълнена. ${dirWord(s.direction).replaceFirstChar { it.uppercase() }} на ${price(s.fillPrice, s.pair)}. Стоп ${price(s.stop, s.pair)}, първа цел ${price(s.tp1, s.pair)}.$add")
             is SignalEvent.Closed -> {
                 val res = s.r?.let { (if (it >= 0) "+" else "") + r(it) + "R" } ?: ""
-                Text("Изход · $name $res", "Затворена: ${reason(s.reason)} · $tail",
-                    "Сделката по $name е затворена — ${reason(s.reason)}. Резултат ${s.r?.let { (if (it < 0) "минус " else "плюс ") + r(abs(it)) + " R" } ?: "неизвестен"}.")
+                Text("Изход · $name $res", "Затворена: ${reason(s.reason)} · $tail$add",
+                    "Сделката на стратегията по $name е затворена — ${reason(s.reason)}. Резултат ${s.r?.let { (if (it < 0) "минус " else "плюс ") + r(abs(it)) + " R" } ?: "неизвестен"}.$add")
             }
-            is SignalEvent.Cancelled -> Text("Отменена · $name", "Поръчката не се задейства (${reason(s.reason)}) · $tail", "Поръчката за $name е отменена.")
-            is SignalEvent.StopMoved -> Text("Нов стоп · $name", "Стопът е преместен от ${price(e.from, s.pair)} на ${price(e.to, s.pair)} · $tail",
-                "Стопът за $name е преместен на ${price(e.to, s.pair)}.")
+            is SignalEvent.Cancelled -> Text("Отменена · $name", "Поръчката не се задейства (${reason(s.reason)}) · $tail$add", "Поръчката за $name е отменена.$add")
+            is SignalEvent.StopMoved -> Text("Нов стоп · $name", "Стопът е преместен от ${price(e.from, s.pair)} на ${price(e.to, s.pair)} · $tail$add",
+                "Стопът на стратегията за $name е преместен на ${price(e.to, s.pair)}.$add")
         }
     }
 
     private fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
 
     /** Няколко събития за един инструмент в едно съобщение. speak решава кои части да се изговорят. */
-    fun group(events: List<SignalEvent>, now: Long, extra: (Signal) -> String, speak: (SignalEvent) -> Boolean): Text {
+    fun group(events: List<SignalEvent>, now: Long, extra: (SignalEvent) -> String, speak: (SignalEvent) -> Boolean): Text {
         val first = events.first().signal
         val name = first.pairName.ifEmpty { first.pair }
         val news = events.filterIsInstance<SignalEvent.New>()
@@ -79,9 +79,9 @@ object Speech {
         val others = events.size - news.size
         if (others > 0) parts.add(count(others, "промяна", "промени"))
         val title = "$name · " + parts.joinToString(" · ")
-        val body = events.joinToString("\n") { e -> "• " + event(e, now, extra(e.signal)).body }
+        val body = events.joinToString("\n") { e -> "• " + event(e, now, extra(e)).body }
         val conflict = buys > 0 && sells > 0
-        val spoken = events.filter(speak).joinToString(" ") { e -> event(e, now, extra(e.signal)).speech.replace("Нов сигнал за $name.", "Нов сигнал.").replace(" за $name", "") }
+        val spoken = events.filter(speak).joinToString(" ") { e -> event(e, now, extra(e)).speech.replace("Нов сигнал за $name.", "Нов сигнал.").replace(" за $name", "") }
         val intro = "$name: " + parts.joinToString(" и ") + "." + if (conflict) " Внимание: сигналите са в различни посоки." else ""
         return Text(title, (if (conflict) "⚠ Сигнали в различни посоки\n" else "") + body, if (spoken.isBlank()) "" else "$intro $spoken")
     }
@@ -91,8 +91,11 @@ object Speech {
     /** Сигналите, които новината засяга (текущите, по валутите на инструмента). */
     private fun touched(e: CalendarEvent, signals: List<Signal>) = signals.filter { it.current && Impact.sign(it.pair, e.currency) != 0 }
 
-    /** signals — текущите сигнали: към напомнянето се добавя как новината засяга всеки от тях. */
-    fun reminder(e: CalendarEvent, now: Long, signals: List<Signal> = emptyList()): Text {
+    /**
+     * signals — текущите сигнали: към напомнянето се добавя как новината засяга всеки от тях.
+     * trades — имам засегната отворена сделка (за нея гласът казва MyNews.before — общото „внимавай с позициите“ не трябва).
+     */
+    fun reminder(e: CalendarEvent, now: Long, signals: List<Signal> = emptyList(), trades: Boolean = false): Text {
         val minutes = ((e.time - now + 30) / 60).coerceAtLeast(0)
         val numbers = listOfNotNull(e.forecast.takeIf { it.isNotBlank() }?.let { "прогноза $it" }, e.previous.takeIf { it.isNotBlank() }?.let { "предишна $it" }).joinToString(", ")
         val spokenNumbers = listOfNotNull(e.forecast.takeIf { it.isNotBlank() }?.let { "Прогноза ${spokenValue(it)}" }, e.previous.takeIf { it.isNotBlank() }?.let { "предишна ${spokenValue(it)}" }).joinToString(", ")
@@ -106,7 +109,7 @@ object Speech {
         val pairs = Feeds.pairsFor(listOf(e.currency)).mapNotNull { Instruments.get(it)?.name }.joinToString(", ")
         return Text("След $minutes мин · ${e.currency} ${eventName(e)}", lines.joinToString("\n"),
             listOf("След $minutes минути: ${e.currency}, ${eventName(e)}.", if (spokenNumbers.isNotEmpty()) "$spokenNumbers." else "", Impact.spokenRule(e),
-                spokenMine.ifBlank { "Внимавай с отворените позиции по $pairs." }).filter { it.isNotBlank() }.joinToString(" "))
+                spokenMine.ifBlank { if (trades) "" else "Внимавай с отворените позиции по $pairs." }).filter { it.isNotBlank() }.joinToString(" "))
     }
 
     fun result(e: CalendarEvent, surprise: Surprise?, signals: List<Signal> = emptyList()): Text {

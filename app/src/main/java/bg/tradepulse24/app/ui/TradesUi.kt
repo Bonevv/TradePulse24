@@ -35,12 +35,14 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import bg.tradepulse24.engine.Coach
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.MyTrade
+import bg.tradepulse24.engine.MyNews
 import bg.tradepulse24.engine.MyTrades
 import bg.tradepulse24.engine.Payoff
 import bg.tradepulse24.engine.Prop
@@ -389,6 +391,12 @@ fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
             else -> Hint("Сигналът на стратегията още чака изпълнение" + (if (following) " — дотогава следя твоите стоп и цели." else "."), Muted)
         }
         if (t.note.isNotBlank()) Hint("📝 ${t.note}")
+        // Последното известие за тази сделка (💼) — докосване го прочита.
+        state.cycle.log.firstOrNull { t.id in it.about }?.let { a ->
+            val what = a.title.removePrefix("${MyNews.MINE} ").removePrefix("Твоята сделка · ").removePrefix("Сделка на хартия · ")
+            Text("🔔 ${MarketTime.label(a.time, state.now)} · $what — ${a.body.lineSequence().first()}", fontSize = 12.sp, lineHeight = 16.sp, color = Info,
+                maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp).clickable { vm.speak(a.speech.ifBlank { a.title + ". " + a.body }) })
+        }
         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { closing = !closing; editing = false }) { Text("Затвори") }
             OutlinedButton(onClick = { editing = !editing; closing = false }) { Text("Стоп и цели") }

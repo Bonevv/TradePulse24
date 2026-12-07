@@ -25,7 +25,12 @@ data class Announcement(
     val notify: Boolean = true,
     val pair: String? = null,
     val link: String? = null,
-)
+    /** Моите сделки (id), които известието засяга — 💼; празно — не засяга моя сделка. */
+    val about: List<String> = emptyList(),
+) {
+    /** За моите сделки и сметки: стоп, цели, изход, новина или сигнал, който ги засяга, лимити на сметките. */
+    val mine: Boolean get() = about.isNotEmpty() || kind == "trade" || kind == "prop"
+}
 
 @Serializable
 data class Brief(val day: String = "", val time: Long = 0, val text: String = "", val model: String = "", val error: String? = null)
@@ -116,6 +121,15 @@ class Cycle(
             out.add(a.copy(speak = a.speak && !quiet))
         }
 
+        // Общото напомняне преди новината казва и как тя засяга моите сделки (и правилото на prop фирмата): то ще дойде (още не е
+        // обявено — с моите сделки идва по-рано, виж стъпка 4) или вече е дошло с тях. Тогава отделните напомняния за сделките не идват.
+        fun newsCovered(e: CalendarEvent): Boolean {
+            if (!settings.remindsEvent(e)) return false
+            val key = "remind:${e.id}"
+            if (!state.announced.containsKey(key)) return true
+            return (out + state.log).any { it.key == key && it.about.isNotEmpty() }
+        }
+
         // 1. Цени
         val priceSources = settings.prices(keys)
         val prices = if (priceSources.isNotEmpty() && pairs.isNotEmpty()) runCatching {
@@ -164,11 +178,11 @@ class Cycle(
         val planned = MyTrades.plan(book, signals)
         val speakTrades = settings.voiceOn && settings.speakSignals
         val (checked, alerts) = if (planned.open.isNotEmpty()) MyTrades.check(planned, files.store.state().quotes, signals, now, speakTrades,
-            settings.autoClose) { pair -> files.store.bars(pair, Bars.M15) } else planned to emptyList()
+            settings.autoClose, files.accounts().active.size > 1) { pair -> files.store.bars(pair, Bars.M15) } else planned to emptyList()
         if (checked != book) files.saveTrades(checked)
         alerts.forEach { announce(it) }
         // Новина и уикенд за отворените сделки извън правилата на prop фирмите.
-        MyTrades.reminders(checked, files.accounts().accounts, files.calendar().events, now, speakTrades).forEach { announce(it) }
+        MyTrades.reminders(checked, files.accounts().accounts, files.calendar().events, now, speakTrades, ::newsCovered).forEach { announce(it) }
 
         // 2б. Моите сметки: лимити, „Моите правила“, теглене, скалиране, новини, уикенд; equity при нулирането на деня.
         val accounts = files.accounts()
@@ -184,7 +198,7 @@ class Cycle(
                     val st = Prop.status(a, tradesNow, quotes, now, settings.rules)
                     if (st.personalStop != null && !a.paper) stopped = true
                     if (a.id == accounts.main?.id) mainStatus = st
-                    Prop.reminders(st, events, tradesNow, now, settings.voiceOn && settings.speakProp).forEach { announce(it) }
+                    Prop.reminders(st, events, tradesNow, now, settings.voiceOn && settings.speakProp, ::newsCovered).forEach { announce(it) }
                     Prop.snapshot(a, st, tradesNow, now)
                 }
                 if (updated != accounts.accounts) files.saveAccounts(accounts.copy(accounts = updated))
@@ -298,17 +312,27 @@ class Cycle(
             }
             if (changed) Calendar.save(files.calendar, calendar)
         }
-        val signalsNow = currentSignals()
+        // Моите отворени сделки: новината, която ги засяга, казва дали е в полза или срещу тях (💼). Сигналите, по които съм влязъл, не се
+        // повтарят — за тях е редът за сделката.
+        val openNow = files.trades().open
+        val accountsNow = files.accounts().accounts
+        val signalsNow = currentSignals().filter { s -> openNow.none { it.signalId == s.id } }
+        fun voice(base: Boolean, mine: Boolean) = settings.voiceOn && (base || (mine && settings.speakSignals))
         for (e in calendar.events) {
             if (e.currency !in Instruments.CURRENCIES || !settings.impactOk(e.impact)) continue
             val ahead = e.time - now
-            if (settings.notifyEvents && settings.eventMinutes > 0 && !e.tentative && ahead > 0 && ahead <= settings.eventMinutes * 60 + 450) {
-                val t = Speech.reminder(e, now, signalsNow)
-                announce(Announcement("remind:${e.id}", "event", now, t.title, t.body, t.speech, settings.voiceOn && settings.speakEvents, true))
+            val before = MyNews.before(e, openNow, accountsNow)
+            // С отворена засегната сделка — поне 20 мин преди новината: време да решиш какво да правиш с нея.
+            val lead = if (before != null) maxOf(settings.eventMinutes, 20) else settings.eventMinutes
+            if (settings.remindsEvent(e) && ahead > 0 && ahead <= lead * 60 + 450) {
+                val t = Speech.reminder(e, now, signalsNow, before != null)
+                announce(MyNews.apply(Announcement("remind:${e.id}", "event", now, t.title, t.body, t.speech, voice(settings.speakEvents, before != null), true), before))
             }
             if (e.released && now - e.time in 0..(3 * 3600) && !firstCalendar) {
                 val t = Speech.result(e, Calendar.surprise(e, calendar.history), signalsNow)
-                announce(Announcement("result:${e.id}", "result", now, t.title, t.body + (e.source?.let { " · от $it" } ?: ""), t.speech, settings.voiceOn && settings.speakResults, settings.notifyEvents))
+                val after = MyNews.after(e, openNow)
+                announce(MyNews.apply(Announcement("result:${e.id}", "result", now, t.title, t.body + (e.source?.let { " · от $it" } ?: ""), t.speech,
+                    voice(settings.speakResults, after != null), settings.notifyEvents || after != null), after))
             }
         }
 
@@ -316,7 +340,8 @@ class Cycle(
         headlines.items.filter { it.impact == "high" && now - it.time <= 2 * 3600 && it.currencies.any { c -> c in watched || watched.isEmpty() } }
             .take(2).forEach { h ->
                 val t = Speech.headline(h)
-                announce(Announcement("news:${h.id}", "headline", now, t.title, t.body, t.speech, settings.voiceOn && settings.speakHeadlines, true, link = h.link))
+                val hit = MyNews.headline(h, openNow)
+                announce(MyNews.apply(Announcement("news:${h.id}", "headline", now, t.title, t.body, t.speech, voice(settings.speakHeadlines, hit != null), true, link = h.link), hit))
             }
 
         // 6. Сутрешен обзор (делнични дни)
@@ -454,16 +479,58 @@ object SignalNews {
         return Entry.verdict(sig, advice, main, check, many)
     }
 
-    /** Двойки (съобщение, ключовете на събитията в него). seen — вече обявените ключове. */
+    /**
+     * Двойки (съобщение, ключовете на събитията в него). seen — вече обявените ключове. trades — моите сделки в началото на цикъла
+     * (преди да се затворят в дневника): известието е „💼“, когато засяга моя сделка, иначе „📡“ — само сигнал.
+     */
     fun build(previous: List<Signal>, current: List<Signal>, now: Long, settings: Settings, quotes: Map<String, Quote>, news: List<CalendarEvent> = emptyList(),
               main: PropStatus? = null, many: Boolean = false, trades: TradeBook = TradeBook(), seen: (String) -> Boolean): List<Pair<Announcement, List<String>>> {
-        val fresh = SignalDiff.events(previous, current, now).filter { !seen(key(it)) }
-        fun extra(s: Signal) = verdict(s, now, settings, quotes, news, main, many, trades)?.action.orEmpty()
+        // Стопа и изхода на сигнал, по който съм влязъл, казва известието „💼 Твоята сделка“ (с какво да направя при брокера) — общото не идва.
+        // Събитията са разликата между два поредни изчисления — пропуснатото не се появява пак.
+        val fresh = SignalDiff.events(previous, current, now).filter { !seen(key(it)) && !covered(it, trades) }
+        // Към входовете — изречението „какво да направиш“; към стоп и изход — само дали имаш сделка (съвет за вход там би объркал).
+        fun extra(e: SignalEvent) = listOf(if (e is SignalEvent.New || e is SignalEvent.Filled) verdict(e.signal, now, settings, quotes, news, main, many, trades)?.action.orEmpty() else "",
+            note(e, trades)).filter { it.isNotBlank() }.joinToString(". ")
         return fresh.groupBy { it.signal.pair }.map { (pair, list) ->
             val speak = list.any { settings.speaks(it) }
-            val t = if (list.size == 1) Speech.event(list[0], now, extra(list[0].signal)).let { if (speak) it else it.copy(speech = "") }
+            val t = if (list.size == 1) Speech.event(list[0], now, extra(list[0])).let { if (speak) it else it.copy(speech = "") }
                 else Speech.group(list, now, { extra(it) }) { settings.speaks(it) }
-            Announcement(if (list.size == 1) key(list[0]) else "grp:$pair:$now", "signal", now, t.title, t.body, t.speech, speak && t.speech.isNotBlank(), settings.notifySignals, pair) to list.map { key(it) }
+            val about = list.flatMap { about(it, trades) }.distinct()
+            val mark = if (about.isNotEmpty()) MyNews.MINE else MyNews.SIGNAL
+            Announcement(if (list.size == 1) key(list[0]) else "grp:$pair:$now", "signal", now, "$mark ${t.title}", t.body, t.speech, speak && t.speech.isNotBlank(),
+                settings.notifySignals, pair, about = about) to list.map { key(it) }
+        }
+    }
+
+    /** Стоп, изход или отмяна на сигнал, по който имам отворена сделка — казва ги известието за самата сделка. */
+    fun covered(e: SignalEvent, trades: TradeBook): Boolean =
+        (e is SignalEvent.StopMoved || e is SignalEvent.Closed || e is SignalEvent.Cancelled) && trades.open.any { it.signalId == e.signal.id }
+
+    /** Моите отворени сделки, които събитието засяга: по самия сигнал, или нов вход на инструмент, по който вече имам сделка. */
+    private fun about(e: SignalEvent, trades: TradeBook): List<String> {
+        val own = trades.open.filter { it.signalId == e.signal.id }
+        if (own.isNotEmpty()) return own.map { it.id }
+        return if (e is SignalEvent.New || e is SignalEvent.Filled) trades.open.filter { it.pair == e.signal.pair }.map { it.id } else emptyList()
+    }
+
+    private fun strategies(g: MyNews.Group) = g.trades.map { it.strategyName }.distinct().joinToString()
+
+    /** Към събитието: има ли моя сделка по сигнала; без такава — дали трябва да правя нещо и дали новият вход е срещу моя отворена сделка. */
+    fun note(e: SignalEvent, trades: TradeBook): String {
+        val s = e.signal
+        if (trades.open.any { it.signalId == s.id }) return "Имаш сделка по този сигнал"
+        val other = MyNews.groups(trades.open.filter { it.pair == s.pair })
+        return when (e) {
+            is SignalEvent.StopMoved, is SignalEvent.Closed ->
+                "Нямаш сделка по него — не правиш нищо" + (if (other.isEmpty()) "" else " (${other.joinToString { it.label }} е по друг сигнал)")
+            is SignalEvent.New, is SignalEvent.Filled -> other.joinToString(". ") { g ->
+                when {
+                    s.direction == 0 -> "Имаш отворена ${g.label.removePrefix("твоята ")} (${strategies(g)})"
+                    s.direction != g.dir -> "Внимание: срещу ${g.label} (${strategies(g)})"
+                    else -> "Имаш и ${g.label} (${strategies(g)}) в същата посока — две сделки удвояват риска"
+                }
+            }
+            else -> ""
         }
     }
 }

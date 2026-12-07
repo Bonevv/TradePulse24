@@ -720,12 +720,13 @@ object Prop {
         return GuardResult(a, sizing, allowed, issues)
     }
 
-    private fun firstSentence(text: String): String = text.substringBefore(". ").let { if (it.endsWith(".")) it else "$it." }.takeIf { text.isNotBlank() } ?: ""
+    internal fun firstSentence(text: String): String = text.substringBefore(". ").let { if (it.endsWith(".")) it else "$it." }.takeIf { text.isNotBlank() } ?: ""
 
     // ——— Напомняния ———
 
     /** Напомняния за сметката (ключовете съдържат деня — всяко се казва веднъж). */
-    fun reminders(st: PropStatus, events: List<CalendarEvent>, book: TradeBook, now: Long, speak: Boolean): List<Announcement> {
+    fun reminders(st: PropStatus, events: List<CalendarEvent>, book: TradeBook, now: Long, speak: Boolean,
+                  covered: (CalendarEvent) -> Boolean = { false }): List<Announcement> {
         val a = st.account
         if (!a.active) return emptyList()
         val r = a.rules
@@ -734,8 +735,8 @@ object Prop {
         val cur = a.currency
         val out = ArrayList<Announcement>()
         val paper = if (a.paper) " на хартия" else ""
-        fun add(what: String, title: String, body: String, speech: String, voice: Boolean = speak, pair: String? = null) =
-            out.add(Announcement("prop:${a.id}:$what", "prop", now, "${a.name} · $title", body, speech, voice, true, pair))
+        fun add(what: String, title: String, body: String, speech: String, voice: Boolean = speak, pair: String? = null, about: List<String> = emptyList()) =
+            out.add(Announcement("prop:${a.id}:$what", "prop", now, (if (about.isEmpty()) "" else "${MyNews.MINE} ") + "${a.name} · $title", body, speech, voice, true, pair, about = about))
 
         when (st.state) {
             "breach" -> add("breach:$day", "под дъното", "Equity ${money(st.equity, cur)} е под дъното. Провери веднага в платформата.", "Внимание. Сметката ${a.name} е под дъното. Провери веднага.")
@@ -786,16 +787,16 @@ object Prop {
         // Уикенд
         val ny = Instant.ofEpochSecond(now).atZone(MarketTime.NEW_YORK)
         if (r != null && a.funded && open.isNotEmpty() && ny.dayOfWeek == DayOfWeek.FRIDAY && ny.hour in 13..16) when (r.weekend) {
-            "funded_close" -> add("weekend:$day", "затвори преди уикенда", "${r.firmName}: позициите във финансираната сметка се затварят преди уикенда. Отворени: ${open.size}.", "Петък е. Затвори сделките в ${a.name} преди уикенда.")
-            "auto_close" -> add("weekend:$day", "уикенд", "${r.firmName} ще затвори отворените позиции автоматично преди уикенда (${open.size}).", "Петък е. ${r.firmName} ще затвори сделките в ${a.name} преди уикенда.")
+            "funded_close" -> add("weekend:$day", "затвори преди уикенда", "${r.firmName}: позициите във финансираната сметка се затварят преди уикенда. Отворени: ${open.size}.", "Петък е. Затвори сделките в ${a.name} преди уикенда.", about = open.map { it.id })
+            "auto_close" -> add("weekend:$day", "уикенд", "${r.firmName} ще затвори отворените позиции автоматично преди уикенда (${open.size}).", "Петък е. ${r.firmName} ще затвори сделките в ${a.name} преди уикенда.", about = open.map { it.id })
         }
-        // Новини с ограничение и отворени сделки
+        // Новини с ограничение и отворени сделки (когато идва общото напомняне за новината — правилото е в него, covered).
         if (r != null && newsOn(a)) {
-            for (e in events.filter { it.high && it.time in now..(now + 20 * 60) }) {
+            for (e in events.filter { it.high && it.time in now..(now + 20 * 60) && !covered(it) }) {
                 val hit = open.filter { touches(it.pair, e.currency) }
                 if (hit.isEmpty()) continue
                 add("news:${e.id}", "новина след ${(e.time - now) / 60} мин", "${e.currency} ${e.titleBg.ifEmpty { e.title }} в ${MarketTime.label(e.time, now)}: ${hit.joinToString { it.pairName }}. ${firstSentence(r.newsEffect)}",
-                    "След ${(e.time - now) / 60} минути важна новина за ${e.currency}. Имаш отворена сделка в ${a.name}.", pair = hit.first().pair)
+                    "След ${(e.time - now) / 60} минути важна новина за ${e.currency}. Имаш отворена сделка в ${a.name}.", pair = hit.first().pair, about = hit.map { it.id })
             }
         }
         return out

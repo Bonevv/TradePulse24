@@ -405,6 +405,32 @@ class ScreensTest {
         page("Известия")
         compose.onAllNodesWithText("Затваряй сделките", substring = true)[0].performScrollTo()
     }
+    // Версия 6.1: от известието се вижда дали засяга моя сделка (💼) или е само сигнал (📡).
+    private fun v61Log() {
+        val f = app.files
+        val now = nowSeconds()
+        val gold = f.trades().open.first { it.pair == "XAUUSD" }
+        val log = listOf(
+            Announcement("trade:${gold.id}:stop:2641,5", "trade", now - 600, "💼 Твоята сделка · нов стоп за XAU/USD",
+                "Стратегията премести стопа на 2641,5. Ти следиш твоите нива — твоят стоп остава 2633. Ако искаш като стратегията: „Стоп и цели“ → „Следвай стратегията“.",
+                "", false, about = listOf(gold.id)),
+            Announcement("sig:s1:stop:154", "signal", now - 900, "📡 Нов стоп · USD/JPY", "Стопът е преместен от 153,5 на 154 · Супертренд + EMA, 4 часа. Нямаш сделка по него — не правиш нищо.", "", false),
+            Announcement("remind:e1", "event", now - 1200, "💼 След 20 мин · USD Нови работни места извън земеделието",
+                "15:30 · прогноза 150K, предишна 120K\n💼 Твоята покупка XAU/USD: по-добри данни за USD — срещу нея, по-слаби — в нейна полза.\nОколо новината цената скача и стопът може да се изпълни по-лошо — не го мести по-близо.",
+                "", false, about = listOf(gold.id)),
+            Announcement("sig:s2:new", "signal", now - 1500, "💼 Нов сигнал · XAU/USD", "Sell Stop 2630, стоп 2641, цел 2610 · Parabolic SAR + EMA, 1 час. Внимание: срещу твоята покупка XAU/USD (Пробив на Дончиан).", "", false, about = listOf(gold.id)),
+            Announcement("news:h1", "headline", now - 2400, "Важна новина · ЕЦБ", "ЕЦБ публикува доклад за финансовата стабилност", "", false),
+        )
+        writeAtomic(f.cycle, JSON.encodeToString(CycleState.serializer(), CycleState(lastRun = now - 120, log = log)))
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneLogMine() = v61Log().let { shoot("phone-50-log-mine", Tab.SIGNALS, "засяга твоя сделка") {
+        scrollTo("h-log")
+        compose.onAllNodesWithText("💼 Моите сделки")[0].performScrollTo().performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("💼 Моите сделки")[0].performScrollTo()
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCardLast() = v61Log().let { shoot("phone-51-card-last", Tab.SIGNALS, "🔔") {
+        compose.onAllNodesWithText("🔔", substring = true)[0].performScrollTo()
+    } }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletStrategies() = shoot("tablet-6-strategies", Tab.STRATEGIES, "Препоръката, от най-вероятната")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletAccounts() = shoot("tablet-5-accounts", Tab.ACCOUNTS, "Моите правила")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали") { scrollTo("h-active") }
