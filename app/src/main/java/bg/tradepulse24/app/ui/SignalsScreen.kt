@@ -73,6 +73,7 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
     val groups = current.groupBy { it.pair }.entries
         .sortedWith(compareBy({ g -> if (g.value.any { it.status == "open" }) 0 else 1 }, { g -> -g.value.maxOf { it.signalTime } }))
     var only by rememberSaveable { mutableStateOf<String?>(null) }
+    var adding by rememberSaveable { mutableStateOf(false) }
     val shown = groups.filter { only == null || it.key == only }
     val recent = signals.filter { !it.current && (it.exitTime ?: it.signalTime) >= state.now - 3 * 86400 && (only == null || it.pair == only) }
         .sortedByDescending { it.exitTime ?: it.signalTime }.take(24)
@@ -90,10 +91,18 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
         }
         if (!state.settings.rulesChosen) fullLine("first") { FirstSteps(state, vm, openAccounts) }
         val mine = state.trades.open
-        if (mine.isNotEmpty()) {
-            fullLine("h-mine") { SectionTitle("Моите сделки · ${mine.size} отворени") }
-            items(mine, key = { "m-" + it.id }) { MyTradeCard(it, state, vm) }
+        // „＋ Добави сделка“ — винаги тук, и без отворени сделки: за сделка, която си отворил сам, без сигнал.
+        fullLine("h-mine") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SectionTitle(if (mine.isEmpty()) "Моите сделки" else "Моите сделки · ${mine.size} отворени", Modifier.weight(1f))
+                TextButton(onClick = { adding = !adding }) { Text(if (adding) "Скрий" else "＋ Добави сделка") }
+            }
         }
+        if (adding) fullLine("add-trade") { ManualTradeForm(state, vm) { adding = false } }
+        else if (mine.isEmpty()) fullLine("no-mine") {
+            Hint("По сигнал — „Влязох“ при него. Сделка, отворена сам — „＋ Добави сделка“: следя я в сметката, със стоп и цели.")
+        }
+        items(mine, key = { "m-" + it.id }) { MyTradeCard(it, state, vm) }
         fullLine("h-active") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionTitle("Активни сигнали · ${current.size} по ${groups.size} инструмента", Modifier.weight(1f))

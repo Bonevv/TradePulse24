@@ -89,6 +89,8 @@ data class MyTrade(
     val firstDone: Boolean get() = fills.any { it.reason == "tp1" } || DONE_TP1 in alerts
     /** Автоматичното затваряне е спряно (сделката е върната отворена) до смяна на стопа или целите. */
     val held: Boolean get() = HOLD in alerts
+    /** Сделка без сигнал — записана с „＋ Добави сделка“: следи се само по моите нива. */
+    val noSignal: Boolean get() = strategy == MyTrades.NO_SIGNAL
 
     /** Реализираните части — за баланса по дни: частичните затваряния и (при затворена) последната част. */
     fun pieces(): List<MyTrade> {
@@ -130,6 +132,9 @@ object MyTrades {
         "signal" to "изход на стратегията", "time" to "часа на стратегията", "manual" to "ръчно")
     /** Причините, от които се избира при ръчно затваряне и поправка. */
     val MANUAL = listOf("tp1", "tp2", "sl", "signal", "manual")
+    /** Сделка без сигнал („＋ Добави сделка“): стратегията ѝ и името в историята и прегледите. */
+    const val NO_SIGNAL = "own"
+    const val NO_SIGNAL_NAME = "Без сигнал"
 
     fun load(file: File): TradeBook = runCatching { JSON.decodeFromString(TradeBook.serializer(), file.readText()) }.getOrDefault(TradeBook())
     fun save(file: File, book: TradeBook) = writeAtomic(file, JSON.encodeToString(TradeBook.serializer(), book))
@@ -145,6 +150,23 @@ object MyTrades {
             signal.tf, signal.tfLabel, dir, entry, lots, stop, tp1, tp2, now, stop?.let { abs(entry - it) }?.takeIf { it > 0 }, signal.stop, account?.currency ?: currency, note,
             account = account?.id, accountName = account?.name.orEmpty(), paper = account?.paper == true, suggestedLots = suggested, riskPct = riskPct, overrode = overrode,
             follow = follow, doneParts = signal.parts.indices.filter { signal.parts[it].px != null })
+
+    /**
+     * „＋ Добави сделка“ — сделка, която си отворил сам, без сигнал. Следи се като останалите: в сметката и лимитите, със стоп и цели
+     * (винаги моите нива — няма стратегия за следване), с известия и в историята.
+     * group — общ за една сделка в няколко сметки (едно решение, едно известие): manualGroup(pair, now).
+     * openedAt — кога си влязъл при брокера (може да е по-рано от записа). Стопът и целите се проверяват от следващата 15-минутна свещ
+     * след записа (now): сделката е отворена сега, а по-старите свещи може да са били с други нива.
+     */
+    fun manual(group: String, pair: String, dir: Int, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, openedAt: Long, now: Long,
+               currency: String, note: String = "", account: PropAccount? = null, suggested: Double? = null, riskPct: Double? = null, overrode: Boolean = false): MyTrade =
+        MyTrade(Calendar.id(group, "trade" + (account?.id ?: ""), now), group, NO_SIGNAL, NO_SIGNAL_NAME, pair, Instruments.get(pair)?.name ?: pair,
+            dir = dir, entry = entry, lots = lots, stop = stop, tp1 = tp1, tp2 = tp2, openedAt = min(openedAt, now), risk = stop?.let { abs(entry - it) }?.takeIf { it > 0 },
+            currency = account?.currency ?: currency, note = note, account = account?.id, accountName = account?.name.orEmpty(), paper = account?.paper == true,
+            suggestedLots = suggested, riskPct = riskPct, overrode = overrode, checkedTo = Math.floorDiv(now, 900L) * 900 + 899)
+
+    /** Общият ключ на една сделка без сигнал (в една или няколко сметки). */
+    fun manualGroup(pair: String, now: Long): String = "$NO_SIGNAL:$now:$pair"
 
     /**
      * Активна сделка: входът е цената на изпълнение. Чакаща поръчка (влизаш сам, преди да се изпълни): входът е текущата цена,
@@ -242,6 +264,7 @@ object MyTrades {
     /**
      * „Стоп и цели“. follow — „Следвай стратегията“ (нивата ѝ идват при следващата проверка; лотът се сменя).
      * Иначе — моите нива: смененото ниво може да напомни пак, а върната сделка (hold) пак се затваря автоматично.
+     * Сделка без стоп получава риск (за R) от първия стоп, сложен тук.
      * Новите нива важат от следващата 15-минутна свещ: върхът и дъното на текущата може да са отпреди промяната
      * (checkedTo — секунда преди следващата свещ, за да се провери и прескокът при отварянето ѝ).
      */
@@ -249,7 +272,9 @@ object MyTrades {
         if (follow) return t.copy(follow = true, lots = lots, alerts = t.alerts - MyTrade.HOLD)
         val changed = buildSet { if (stop != t.stop) add("sl"); if (tp1 != t.tp1) add("tp1"); if (tp2 != t.tp2) add("tp2") }
         if (changed.isEmpty()) return t.copy(lots = lots, follow = false)
-        return t.copy(stop = stop, tp1 = tp1, tp2 = tp2, lots = lots, follow = false, alerts = t.alerts - changed - MyTrade.HOLD,
+        // Първият стоп на сделка, записана без стоп, дава риска (за R); по-късните промени не го пипат.
+        val risk = t.risk ?: stop?.takeIf { (t.entry - it) * t.dir > 0 }?.let { t.entry - it }?.let { abs(it) }
+        return t.copy(stop = stop, tp1 = tp1, tp2 = tp2, lots = lots, follow = false, alerts = t.alerts - changed - MyTrade.HOLD, risk = risk,
             checkedTo = max(t.checkedTo ?: 0, Math.floorDiv(now, 900L) * 900 + 899))
     }
 

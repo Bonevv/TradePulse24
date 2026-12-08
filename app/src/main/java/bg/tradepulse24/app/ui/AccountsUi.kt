@@ -153,7 +153,7 @@ fun AccountsScreen(state: UiState, vm: MainViewModel) {
             Panel {
                 Text("Сделки без сметка · ${loose.size}", fontWeight = FontWeight.SemiBold)
                 for ((cur, l) in loose.groupBy { it.currency }) for (e in Prop.exposure(l, state.prices.quotes, null).take(4)) Hint(Prop.exposureText(e, cur))
-                Hint("За тях лимитите и „Моите правила“ не се проверяват. Следващия път избери сметка във „Влязох“.", Muted)
+                Hint("За тях лимитите и „Моите правила“ не се проверяват. Следващия път избери сметка във „Влязох“ или „＋ Сделка“.", Muted)
             }
         }
         fullLine("path") { PathPanel(state) }
@@ -493,6 +493,7 @@ fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel, main: Boolean
         }
 
         FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { toggle("trade") }) { Text("＋ Сделка") }
             if (r != null) OutlinedButton(onClick = { toggle("rules") }) { Text("📋 Правила") }
             if (!a.paper) OutlinedButton(onClick = { toggle("sync") }) { Text("🔄 Синхронизирай") }
             if (r != null && !a.funded) Button(onClick = { confirmPass = true }) { Text("✅ Минах фаза") }
@@ -502,6 +503,7 @@ fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel, main: Boolean
             TextButton(onClick = { toggle("more") }) { Text("⋯ Още") }
         }
         when (page) {
+            "trade" -> ManualTradeForm(state, vm, account = a.id) { page = "" }
             "rules" -> RulesView(a, st, state, vm)
             "sync" -> SyncForm(a, st, vm) { page = "" }
             "payout" -> PayoutForm(a, st, vm) { page = "" }

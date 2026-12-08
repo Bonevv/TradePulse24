@@ -45,7 +45,10 @@ import bg.tradepulse24.engine.MyTrade
 import bg.tradepulse24.engine.MyNews
 import bg.tradepulse24.engine.MyTrades
 import bg.tradepulse24.engine.Payoff
+import bg.tradepulse24.engine.GuardResult
 import bg.tradepulse24.engine.Prop
+import bg.tradepulse24.engine.PropAccount
+import bg.tradepulse24.engine.PropStatus
 import bg.tradepulse24.engine.Signal
 import bg.tradepulse24.engine.Speech
 import kotlin.math.abs
@@ -67,7 +70,8 @@ internal fun plain(v: Double, pair: String): String = Speech.price(v, pair).repl
 
 /** „Следвай стратегията“ / „Моите нива“ — какво значи всяко. */
 internal fun modeHint(follow: Boolean, signal: Boolean = true): String = if (follow)
-    "Стопът и целите са на стратегията. Когато тя мести стопа, затваря част или излиза — правя същото в дневника и ти казвам да го направиш при брокера."
+    "Стопът и целите са на стратегията. Когато тя мести стопа, затваря част или излиза — правя същото в дневника и ти казвам да го направиш при брокера. " +
+        "Искаш свой стоп или свои цели? Избери „Моите нива“."
     else "Затварям при твоя стоп или цел." + (if (signal) " При две цели: на цел 1 — половината и стопът на входа, на цел 2 — останалото." else "")
 
 /** Бърза цел в R: цената на k × риска от входа. */
@@ -104,11 +108,8 @@ fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, onDismiss: () -
     var stop by rememberSaveable(s.id, dir) { mutableStateOf(field(draft?.stop, s.pair)) }
     var tp1 by rememberSaveable(s.id, dir) { mutableStateOf(field(draft?.tp1, s.pair)) }
     var tp2 by rememberSaveable(s.id, dir) { mutableStateOf(field(draft?.tp2, s.pair)) }
-    val accounts = state.accounts.active
-    val main = state.accounts.main
     // Избраните сметки ("-" = без сметка) — като текст, за да преживеят завъртане на екрана. По подразбиране — основната.
-    var chosenText by rememberSaveable(s.id + "acc") { mutableStateOf(main?.id ?: NONE) }
-    val chosen = chosenText.split(',').filter { it.isNotEmpty() }.toSet()
+    var chosenText by rememberSaveable(s.id + "acc") { mutableStateOf(state.accounts.main?.id ?: NONE) }
     var custom by rememberSaveable(s.id + "lots") { mutableStateOf(mapOf<String, String>()) }
     var override by rememberSaveable(s.id + "ovr") { mutableStateOf(false) }
     var note by rememberSaveable(s.id) { mutableStateOf("") }
@@ -117,18 +118,7 @@ fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, onDismiss: () -
     val e = parse(entry)
     val stopValue = parse(stop)
     val wrongStop = e != null && stopValue != null && dir != 0 && (e - stopValue) * dir <= 0
-    val selected = accounts.filter { it.id in chosen }
-    val statuses = selected.associate { a -> a.id to Prop.status(a, state.trades, state.prices.quotes, state.now, state.settings.rules) }
-    // Еднаквите сделки в няколко сметки (правилата на фирмите) — само истинските.
-    val together = selected.filter { !it.paper }
-    val guards = if (e != null && dir != 0) selected.associate { a ->
-        a.id to Prop.guard(statuses.getValue(a.id), s.pair, dir, e, stopValue, state.now, state.calendar.events, state.prices.quotes, state.settings.newsGuardMinutes, together, state.trades)
-    } else emptyMap()
-    // Предложението е лотът по правилата (при пауза за новина — този след нея); полето може да се промени.
-    fun lotsFor(id: String): Double? = if (id in custom) parse(custom.getValue(id)) else guards[id]?.ruleLots?.takeIf { it > 0 }
-    val order = { id: String -> if (id == main?.id) -1 else accounts.indexOfFirst { it.id == id }.let { if (it < 0) 999 else it } }
-    val rows: List<String> = if (accounts.isEmpty()) listOf(NONE) else chosen.filter { id -> id == NONE || accounts.any { it.id == id } }.sortedBy(order)
-    val blocked = guards.values.any { it.blocked }
+    val pick = Pick(state, chosenText, custom, s.pair, dir, e, stopValue, prefill = true)
     InlineForm("✅ Влязох · ${s.pairName.ifEmpty { Instruments.get(s.pair)?.name ?: s.pair }}",
         content = {
             Column {
@@ -158,46 +148,23 @@ fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, onDismiss: () -
                         NumberField("Цел 1", tp1, Modifier.weight(1f), enabled = !follow) { tp1 = it }
                         NumberField("Цел 2", tp2, Modifier.weight(1f), enabled = !follow) { tp2 = it }
                     }
+                    wrongTarget(e, dir, parse(tp1), parse(tp2))?.let { Hint(it, Warn) }
                     if (!follow && e != null && stopValue != null && !wrongStop) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Бърза цел:", fontSize = 12.sp, color = Muted, modifier = Modifier.align(Alignment.CenterVertically))
                         for (k in R_TARGETS) TextButton(onClick = { tp1 = field(rTarget(e, stopValue, dir, k), s.pair); tp2 = "" }) { Text("${Speech.r(k)}R", fontSize = 12.sp) }
                     }
                     // Колко може да спечели — с лота на първата сметка (основната) или въведения.
-                    val first = rows.firstOrNull()
-                    val lotsNow = first?.let { lotsFor(it) }
-                    val cur = accounts.firstOrNull { it.id == first }?.currency ?: main?.currency ?: "USD"
+                    val lotsNow = pick.rows.firstOrNull()?.let { pick.lots(it) }
                     if (e != null && stopValue != null && !wrongStop) {
-                        val perR = lotsNow?.let { Payoff.perR(s.pair, e, stopValue, it, cur) { p -> state.prices.quotes[p]?.price } }
+                        val perR = lotsNow?.let { Payoff.perR(s.pair, e, stopValue, it, pick.currency) { p -> state.prices.quotes[p]?.price } }
                         val half = if (follow) Payoff.half(s) else 0.5
-                        Payoff.line(s.pair, dir, e, stopValue, parse(tp1), parse(tp2), half, perR, cur, vm.catalog.eval(s.strategy, s.pair), vm.catalog.chance(s.key))?.let { pay ->
+                        Payoff.line(s.pair, dir, e, stopValue, parse(tp1), parse(tp2), half, perR, pick.currency, vm.catalog.eval(s.strategy, s.pair), vm.catalog.chance(s.key))?.let { pay ->
                             Text("🎯 " + pay.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
                         }
                     }
-                    if (accounts.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (a in accounts.sortedBy { order(it.id) }) FilterChip(a.id in chosen, { chosenText = (if (a.id in chosen) chosen - a.id else chosen + a.id).joinToString(",") },
-                            label = { Text((if (a.paper) "📝 " else "") + a.name, fontSize = 12.sp) })
-                        FilterChip(NONE in chosen, { chosenText = (if (NONE in chosen) chosen - NONE else chosen + NONE).joinToString(",") }, label = { Text("Без сметка", fontSize = 12.sp) })
-                    }
-                    for (id in rows) {
-                        val a = accounts.firstOrNull { it.id == id }
-                        val g = guards[id]
-                        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(a?.let { (if (it.paper) "📝 " else "") + it.name } ?: if (accounts.isEmpty()) "Лотове" else "Без сметка", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                NumberField("Лотове", custom[id] ?: lotsFor(id)?.let { num(it) } ?: "", Modifier.width(130.dp)) { v -> custom = custom + (id to v) }
-                            }
-                            if (g != null) {
-                                g.sizing?.takeIf { !it.tooSmall && (!g.blocked || g.newsOnly) }?.let { z ->
-                                    Hint("Предложено ${num(g.ruleLots)} лота · риск ${Prop.money(z.actualRisk, a?.currency ?: "USD")} (до ${Prop.money(g.allowed, a?.currency ?: "USD")} позволени)")
-                                }
-                                for (i in g.issues) Hint((when (i.level) { "stop" -> if (i.code == "news") "⏳ " else "⛔ "; "warn" -> "⚠ "; else -> "ℹ " }) + i.text, when (i.level) { "stop" -> if (i.code == "news") Warn else Sell; "warn" -> Warn; else -> Muted })
-                                if (a?.paper == true) Hint("На хартия: следя я като истинска, но не влиза в истинските сметки и резултати.", Info)
-                            } else if (a == null) Hint(if (accounts.isEmpty()) "Добави сметка в „Сметки“ (лична, prop или на хартия) — тогава предлагам лота и пазя лимитите."
-                                else "Без сметка: въведи лота сам — лимитите и „Моите правила“ не се проверяват.", Muted)
-                        }
-                    }
-                    if (blocked) Row(verticalAlignment = Alignment.CenterVertically) {
-                        val pause = guards.values.filter { it.blocked }.all { it.newsOnly }
+                    AccountRows(pick, { chosenText = pick.toggle(it) }) { id, v -> custom = custom + (id to v) }
+                    if (pick.blocked) Row(verticalAlignment = Alignment.CenterVertically) {
+                        val pause = pick.guards.values.filter { it.blocked }.all { it.newsOnly }
                         Checkbox(override, { override = it })
                         Hint((if (pause) "Сега е пауза за новина." else "Пазачът казва „не“.") +
                             " Записвам само ако вече си влязъл при брокера — сделката остава отбелязана като извън правилата.", if (pause) Warn else Sell)
@@ -209,20 +176,204 @@ fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, onDismiss: () -
             }
         },
         confirm = {
-            val ready = rows.isNotEmpty() && rows.all { (lotsFor(it) ?: 0.0) > 0 }
             Button(onClick = {
-                val entries = rows.map { id ->
-                    val g = guards[id]
-                    Entered(accounts.firstOrNull { it.id == id }, lotsFor(id)!!, g?.ruleLots?.takeIf { it > 0 }, statuses[id]?.riskPct, g?.blocked == true)
-                }
-                vm.enterTrades(s, dir, e!!, entries, stopValue, parse(tp1), parse(tp2), note, follow && MyTrades.sameAsSignal(s, dir, stopValue, parse(tp1), parse(tp2)))
+                vm.enterTrades(s, dir, e!!, pick.entries { pick.guards[it]?.blocked == true }, stopValue, parse(tp1), parse(tp2), note,
+                    follow && MyTrades.sameAsSignal(s, dir, stopValue, parse(tp1), parse(tp2)))
                 onDismiss()
-            }, enabled = dir != 0 && e != null && e > 0 && ready && !wrongStop && (!blocked || override)) { Text(if (rows.size > 1) "Запиши в ${rows.size}" else "Запиши") }
+            }, enabled = dir != 0 && e != null && e > 0 && pick.ready && !wrongStop && (!pick.blocked || override)) { Text(if (pick.rows.size > 1) "Запиши в ${pick.rows.size}" else "Запиши") }
         },
         dismiss = { TextButton(onClick = onDismiss) { Text("Отказ") } })
 }
 
+/** Цел от грешната страна на входа (щеше да се „вземе“ веднага). null — целите са наред. */
+internal fun wrongTarget(entry: Double?, dir: Int, tp1: Double?, tp2: Double?): String? {
+    if (entry == null || dir == 0) return null
+    val bad = listOfNotNull(tp1?.takeIf { (it - entry) * dir <= 0 }?.let { "цел 1" }, tp2?.takeIf { (it - entry) * dir <= 0 }?.let { "цел 2" })
+    return if (bad.isEmpty()) null else bad.joinToString(" и ").replaceFirstChar { it.uppercase() } + (if (bad.size > 1) " са" else " е") + " от грешната страна на входа."
+}
+
 private const val NONE = "-"
+
+/**
+ * Сметките във формуляр за сделка — общото на „Влязох“ и „＋ Добави сделка“: избраните, пазачът за всяка и лотовете.
+ * prefill — в полето е предложеният от пазача лот („Влязох“: влизаш сега по правилата); иначе лотът се въвежда (сделката вече е при брокера).
+ */
+internal class Pick(state: UiState, chosenText: String, private val custom: Map<String, String>, pair: String, dir: Int, entry: Double?, stop: Double?, val prefill: Boolean) {
+    val accounts: List<PropAccount> = state.accounts.active
+    val main: PropAccount? = state.accounts.main
+    val chosen: Set<String> = chosenText.split(',').filter { it.isNotEmpty() }.toSet()
+    private val selected = accounts.filter { it.id in chosen }
+    val statuses: Map<String, PropStatus> = selected.associate { a -> a.id to Prop.status(a, state.trades, state.prices.quotes, state.now, state.settings.rules) }
+    /** Пазачът за всяка избрана сметка; еднаквите сделки в няколко сметки (правилата на фирмите) — само истинските. */
+    val guards: Map<String, GuardResult> = if (entry != null && dir != 0) selected.filter { !it.paper }.let { together ->
+        selected.associate { a -> a.id to Prop.guard(statuses.getValue(a.id), pair, dir, entry, stop, state.now, state.calendar.events, state.prices.quotes, state.settings.newsGuardMinutes, together, state.trades) }
+    } else emptyMap()
+    /** Лотът по правилата (при пауза за новина — този след нея). */
+    fun suggested(id: String): Double? = guards[id]?.ruleLots?.takeIf { it > 0 }
+    fun lots(id: String): Double? = if (id in custom) parse(custom.getValue(id)) else if (prefill) suggested(id) else null
+    fun text(id: String): String = custom[id] ?: if (prefill) suggested(id)?.let { num(it) } ?: "" else ""
+    val order: (String) -> Int = { id -> if (id == main?.id) -1 else accounts.indexOfFirst { it.id == id }.let { if (it < 0) 999 else it } }
+    val rows: List<String> = if (accounts.isEmpty()) listOf(NONE) else chosen.filter { id -> id == NONE || accounts.any { it.id == id } }.sortedBy(order)
+    val blocked: Boolean get() = guards.values.any { it.blocked }
+    val ready: Boolean get() = rows.isNotEmpty() && rows.all { (lots(it) ?: 0.0) > 0 }
+    /** Валутата на първата сметка (основната) — за „колко може да спечели“. */
+    val currency: String get() = accounts.firstOrNull { it.id == rows.firstOrNull() }?.currency ?: main?.currency ?: "USD"
+    /** Изборът след докосване на сметка. */
+    fun toggle(id: String): String = (if (id in chosen) chosen - id else chosen + id).joinToString(",")
+    /** Какво се записва за всяка сметка; outside — сделката е извън правилата (за „по правилата“ и „Пътят“). */
+    fun entries(outside: (String) -> Boolean): List<Entered> =
+        rows.map { id -> Entered(accounts.firstOrNull { it.id == id }, lots(id)!!, suggested(id), statuses[id]?.riskPct, outside(id)) }
+}
+
+/** Избор на сметките и лотът за всяка: какво предлага пазачът и какво пречи. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccountRows(p: Pick, onToggle: (String) -> Unit, onLots: (String, String) -> Unit) {
+    val accounts = p.accounts
+    if (accounts.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (a in accounts.sortedBy { p.order(it.id) }) FilterChip(a.id in p.chosen, { onToggle(a.id) }, label = { Text((if (a.paper) "📝 " else "") + a.name, fontSize = 12.sp) })
+        FilterChip(NONE in p.chosen, { onToggle(NONE) }, label = { Text("Без сметка", fontSize = 12.sp) })
+    }
+    if (accounts.isNotEmpty() && p.rows.isEmpty()) Hint("Избери сметка (или „Без сметка“).", Warn)
+    for (id in p.rows) {
+        val a = accounts.firstOrNull { it.id == id }
+        val g = p.guards[id]
+        val cur = a?.currency ?: "USD"
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(a?.let { (if (it.paper) "📝 " else "") + it.name } ?: if (accounts.isEmpty()) "Лотове" else "Без сметка", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                NumberField("Лотове", p.text(id), Modifier.width(130.dp)) { v -> onLots(id, v) }
+            }
+            if (g != null) {
+                g.sizing?.takeIf { !it.tooSmall && (!g.blocked || g.newsOnly) }?.let { z ->
+                    Hint((if (p.prefill) "Предложено" else "По правилата") + " ${num(g.ruleLots)} лота · риск ${Prop.money(z.actualRisk, cur)} (до ${Prop.money(g.allowed, cur)} позволени)")
+                }
+                val l = p.lots(id)
+                val s = p.suggested(id)
+                if (!p.prefill && l != null && s != null && l > s * 1.1 + 0.005) Hint("Лотът е над този по правилата — сделката ще се брои извън правилата.", Warn)
+                for (i in g.issues) Hint((when (i.level) { "stop" -> if (i.code == "news") "⏳ " else "⛔ "; "warn" -> "⚠ "; else -> "ℹ " }) + i.text, when (i.level) { "stop" -> if (i.code == "news") Warn else Sell; "warn" -> Warn; else -> Muted })
+                if (a?.paper == true) Hint("На хартия: следя я като истинска, но не влиза в истинските сметки и резултати.", Info)
+            } else if (a == null) Hint(if (accounts.isEmpty()) "Добави сметка в „Сметки“ (лична, prop или на хартия) — тогава предлагам лота и пазя лимитите."
+                else "Без сметка: въведи лота сам — лимитите и „Моите правила“ не се проверяват.", Muted)
+        }
+    }
+}
+
+/**
+ * „＋ Добави сделка“ — сделка, която си отворил сам, без сигнал (или по сигнал, който вече го няма). Следи се като останалите:
+ * в сметката и лимитите, със стоп и цели (затварям в дневника при тях), с известия и в историята.
+ * Лотът се въвежда (сделката вече е при брокера); пазачът казва какво би предложил и какво пречи, но не спира записа —
+ * при „не“ сделката се брои извън правилата. account — сметката, от чиято карта е отворен формулярът.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, onDismiss: () -> Unit) {
+    var pair by rememberSaveable { mutableStateOf("") }
+    var dir by rememberSaveable { mutableStateOf(0) }
+    val quote = state.prices.quotes[pair]
+    var entry by rememberSaveable(pair) { mutableStateOf(field(quote?.price, pair)) }
+    var stop by rememberSaveable(pair) { mutableStateOf("") }
+    var tp1 by rememberSaveable(pair) { mutableStateOf("") }
+    var tp2 by rememberSaveable(pair) { mutableStateOf("") }
+    var chosenText by rememberSaveable { mutableStateOf(account ?: state.accounts.main?.id ?: NONE) }
+    var custom by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
+    var note by rememberSaveable { mutableStateOf("") }
+    // Кога си влязъл: ден (преди колко дни) и час по София; по подразбиране — сега.
+    var ago by rememberSaveable { mutableStateOf(0) }
+    var time by rememberSaveable { mutableStateOf(MarketTime.hm(state.now)) }
+    val e = parse(entry)
+    val stopValue = parse(stop)
+    val t1 = parse(tp1)
+    val t2 = parse(tp2)
+    val wrongStop = e != null && stopValue != null && dir != 0 && (e - stopValue) * dir <= 0
+    val badTarget = wrongTarget(e, dir, t1, t2)
+    val openedAt = MarketTime.at(state.now, ago, time)
+    val future = openedAt != null && openedAt > state.now + 59
+    // Пауза за новина е за нов вход: сделка отпреди 15+ минути не е „извън правилата“ заради нея.
+    val late = openedAt != null && openedAt < state.now - 900
+    val pick = Pick(state, chosenText, custom, pair, dir, e, stopValue, prefill = false)
+    fun outside(id: String) = pick.guards[id]?.let { g -> g.blocked && !(g.newsOnly && late) } == true
+    val name = Instruments.get(pair)?.name
+    InlineForm("＋ Сделка без сигнал" + (name?.let { " · $it" } ?: ""),
+        content = {
+            Column {
+                Hint("За сделка, която си отворил сам. Следя я като останалите: в сметката и лимитите, със стоп и цели, с известия и в историята.")
+                FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (i in Instruments.ALL) FilterChip(pair == i.key, { pair = i.key }, label = { Text(i.name, fontSize = 12.sp) })
+                }
+                if (pair.isEmpty()) Hint("Избери инструмента.", Info)
+                else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(dir > 0, { dir = 1 }, label = { Text("Купих") })
+                        FilterChip(dir < 0, { dir = -1 }, label = { Text("Продадох") })
+                    }
+                    if (dir == 0) Hint("Купи или продаде?", Info)
+                }
+                if (pair.isNotEmpty() && dir != 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        NumberField("Цена на входа", entry, Modifier.weight(1f)) { entry = it }
+                        NumberField("Стоп", stop, Modifier.weight(1f)) { stop = it }
+                    }
+                    Hint(quote?.let { "Сега ${px(it.price, pair)} (${MarketTime.label(it.time, state.now)}) — входът е цената при брокера." } ?: "Няма текуща цена — въведи цената от брокера.")
+                    when {
+                        wrongStop -> Hint("Стопът е от грешната страна на входа.", Warn)
+                        stopValue == null -> Hint("Без стоп рискът не е известен: сделката се брои извън правилата и не мога да кажа лота по правилата. Сложи стоп и при брокера.", Warn)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NumberField("Цел 1", tp1, Modifier.weight(1f)) { tp1 = it }
+                        NumberField("Цел 2 (по желание)", tp2, Modifier.weight(1f)) { tp2 = it }
+                    }
+                    badTarget?.let { Hint(it, Warn) }
+                    if (e != null && stopValue != null && !wrongStop) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Бърза цел:", fontSize = 12.sp, color = Muted, modifier = Modifier.align(Alignment.CenterVertically))
+                        for (k in R_TARGETS) TextButton(onClick = { tp1 = field(rTarget(e, stopValue, dir, k), pair); tp2 = "" }) { Text("${Speech.r(k)}R", fontSize = 12.sp) }
+                    }
+                    // Цената вече е отвъд стопа или целта — при следващата проверка ще се затвори.
+                    val fresh = quote?.takeIf { state.now - it.time <= 3 * 3600 }?.price
+                    if (fresh != null && state.settings.autoClose && !wrongStop && badTarget == null) when {
+                        stopValue != null && (fresh - stopValue) * dir <= 0 -> Hint("Цената сега (${px(fresh, pair)}) е отвъд стопа — ще затворя сделката веднага. Провери стопа.", Sell)
+                        listOfNotNull(t1, t2).any { (fresh - it) * dir >= 0 } -> Hint("Цената сега (${px(fresh, pair)}) вече е отвъд целта — ще я взема веднага. Провери целите.", Warn)
+                    }
+                    Hint(modeHint(follow = false))
+                    // Кога си влязъл при брокера.
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                        Text("Влязох", fontSize = 13.sp, modifier = Modifier.padding(end = 4.dp))
+                        TextButton(onClick = { if (ago < 30) ago++ }, enabled = ago < 30) { Text("‹") }
+                        Text(MarketTime.dayAgo(state.now, ago), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        TextButton(onClick = { if (ago > 0) ago-- }, enabled = ago > 0) { Text("›") }
+                        OutlinedTextField(time, { v -> time = v.filter { it.isDigit() || it == ':' || it == '.' }.take(5) }, Modifier.width(96.dp), singleLine = true,
+                            label = { Text("Час", fontSize = 12.sp) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = openedAt == null || future)
+                    }
+                    if (openedAt == null) Hint("Часът е като 14:30.", Warn)
+                    else if (future) Hint("Този час още не е дошъл.", Warn)
+                    else if (late) Hint("Стопът и целите се следят от сега нататък — преди записа не ги проверявам (може да са били други).", Muted)
+                    // Колко може да спечели — с лота на първата сметка.
+                    val lotsNow = pick.rows.firstOrNull()?.let { pick.lots(it) }
+                    if (e != null && stopValue != null && !wrongStop) {
+                        val perR = lotsNow?.let { Payoff.perR(pair, e, stopValue, it, pick.currency) { p -> state.prices.quotes[p]?.price } }
+                        Payoff.line(pair, dir, e, stopValue, t1, t2, 0.5, perR, pick.currency, null, null)?.let { pay ->
+                            Text("🎯 " + pay.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                    AccountRows(pick, { chosenText = pick.toggle(it) }) { id, v -> custom = custom + (id to v) }
+                    if (pick.rows.any(::outside)) Hint("Пазачът казва „не“. Записвам я, защото вече е при брокера, но се брои извън правилата.", Sell)
+                    else if (pick.blocked) Hint("Паузата за новината е за нов вход — сделката ти е отпреди нея и не се брои извън правилата.", Muted)
+                    OutlinedTextField(note, { note = it.take(200) }, Modifier.fillMaxWidth(), label = { Text("Бележка (по желание): защо влезе", fontSize = 12.sp) }, maxLines = 2)
+                    Hint("Записва се само в телефона. " + (if (state.settings.autoClose) "Затварям я в дневника при стоп или цел и ти казвам какво да направиш при брокера." else "Напомням при стопа и целите; затваряш с „Затвори“.") +
+                        " Брокерът не се пипа.")
+                }
+            }
+        },
+        confirm = {
+            Button(onClick = {
+                vm.addManualTrade(pair, dir, e!!, pick.entries(::outside), stopValue, t1, t2, openedAt!!, note)
+                onDismiss()
+            }, enabled = pair.isNotEmpty() && dir != 0 && e != null && e > 0 && !wrongStop && badTarget == null && pick.ready && openedAt != null && !future) {
+                Text(if (pick.rows.size > 1) "Запиши в ${pick.rows.size}" else "Запиши")
+            }
+        },
+        dismiss = { TextButton(onClick = onDismiss) { Text("Отказ") } })
+}
 
 /** „Затвори“: цената при брокера, причината и колко лота (по-малко — частично затваряне, сделката остава с останалите). */
 @Composable
@@ -275,8 +426,9 @@ private fun EditTradeForm(t: MyTrade, signal: Signal?, vm: MainViewModel, onDele
     InlineForm("Стоп и цели · ${t.pairName}",
         content = {
             Column {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (canFollow || t.follow) FilterChip(follow, { follow = true }, label = { Text("Следвай стратегията", fontSize = 12.sp) })
+                // Без стратегия за следване (сделка без сигнал или сигналът е приключил) — само моите нива, без избор.
+                if (canFollow || t.follow) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(follow, { follow = true }, label = { Text("Следвай стратегията", fontSize = 12.sp) })
                     FilterChip(!follow, { follow = false }, label = { Text("Моите нива", fontSize = 12.sp) })
                 }
                 Hint(modeHint(follow))
@@ -294,6 +446,8 @@ private fun EditTradeForm(t: MyTrade, signal: Signal?, vm: MainViewModel, onDele
                         NumberField("Цел 1", tp1, Modifier.weight(1f)) { tp1 = it }
                         NumberField("Цел 2", tp2, Modifier.weight(1f)) { tp2 = it }
                     }
+                    wrongTarget(t.entry, t.dir, parse(tp1), parse(tp2))?.let { Hint(it, Warn) }
+                    if (t.stop == null && parse(stop) == null) Hint("Без стоп рискът не е известен — сложи стоп и при брокера.", Warn)
                     val s0 = t.risk?.let { t.entry - t.dir * it }
                     if (s0 != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Бърза цел:", fontSize = 12.sp, color = Muted, modifier = Modifier.align(Alignment.CenterVertically))
@@ -352,7 +506,8 @@ fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
                 Text("${signed(pnl.pips, 1)} пипса" + (quote.let { MyTrades.totalR(t, it.price) }?.let { " · ${signed(it)}R" } ?: ""), color = color, fontSize = 12.sp)
             }
         }
-        Text("По сигнал: ${t.strategyName} · ${t.tfLabel}" + (if (t.account != null) " · ${t.accountName.ifBlank { state.accounts.get(t.account)?.name ?: "сметка" }}" else ""),
+        Text((if (t.noSignal) "Без сигнал · записана на ръка" else "По сигнал: ${t.strategyName} · ${t.tfLabel}") +
+            (if (t.account != null) " · ${t.accountName.ifBlank { state.accounts.get(t.account)?.name ?: "сметка" }}" else ""),
             fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 2.dp))
         Hint("Влязох ${MarketTime.label(t.openedAt, state.now)} на ${px(t.entry, t.pair)}" + (if (t.fills.isNotEmpty()) " с ${num(t.lots0)} лота" else "") +
             (quote?.let { " · сега ${px(it.price, t.pair)} (${MarketTime.label(it.time, state.now)})" } ?: " · няма текуща цена"))
@@ -381,6 +536,7 @@ fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
         }
         val following = auto && t.follow
         when {
+            t.noSignal -> {}
             signal == null -> Hint(if (auto) "Стратегията вече не е в списъка — следя твоите стоп и цели." else "Сигналът вече не е в списъка — стопа и целите следиш сам.", Muted)
             signal.status == "closed" || signal.status == "cancelled" -> Hint("Стратегията излезе: ${Speech.reason(signal.reason)}" + (signal.r?.let { " · моделът ${signed(it)}R" } ?: "") +
                 ". Помисли дали да затвориш и ти.", Warn)

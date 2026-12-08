@@ -37,4 +37,25 @@ object MarketTime {
     }
 
     fun dayKey(t: Long): String = sofia(t).toLocalDate().toString()
+
+    private val DM = DateTimeFormatter.ofPattern("dd.MM")
+
+    /** „14:30“ по София. */
+    fun hm(t: Long): String = sofia(t).format(HM)
+
+    /** Денят преди ago дни: „днес“, „вчера“ или „пт 04.12“. */
+    fun dayAgo(now: Long, ago: Int): String = when (ago) {
+        0 -> "днес"
+        1 -> "вчера"
+        else -> sofia(now).toLocalDate().minusDays(ago.toLong()).let { DAYS[it.dayOfWeek.value] + " " + it.format(DM) }
+    }
+
+    /** Часът по София („14:30“, „14.30“, „1430“, „9:05“) в деня преди ago дни. null — не е час. */
+    fun at(now: Long, ago: Int, text: String): Long? {
+        val m = Regex("""(\d{1,2})[:.,]?(\d{2})""").matchEntire(text.trim()) ?: return null
+        val h = m.groupValues[1].toInt()
+        val min = m.groupValues[2].toInt()
+        if (h > 23 || min > 59) return null
+        return sofia(now).toLocalDate().minusDays(ago.toLong()).atTime(h, min).atZone(SOFIA).toEpochSecond()
+    }
 }

@@ -390,6 +390,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         trades(done) { book -> list.fold(book) { b, t -> MyTrades.add(b, t) } }
     }
 
+    /**
+     * „＋ Добави сделка“ — сделка без сигнал (отворена сам), в избраните сметки; следи се по моите стоп и цели.
+     * openedAt — кога си влязъл при брокера; проверката на нивата започва от следващите 15 минути.
+     */
+    fun addManualTrade(pair: String, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, openedAt: Long, note: String) {
+        val now = nowSeconds()
+        val cur = _state.value.accounts.main?.currency ?: "USD"
+        val group = MyTrades.manualGroup(pair, now)
+        val list = entries.map { e -> MyTrades.manual(group, pair, dir, entry, e.lots, stop, tp1, tp2, openedAt, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode) }
+        val watch = when {
+            stop == null -> " Без стоп: сложи го при брокера и тук („Стоп и цели“)."
+            _state.value.settings.autoClose -> " Следя стопа и целите от следващите 15 минути."
+            else -> " Напомням при стопа и целите."
+        }
+        val done = when {
+            list.all { it.paper } -> "Записано на хартия."
+            list.size > 1 -> "Записано в ${list.size} сметки."
+            else -> "Записано в „Моите сделки“."
+        }
+        trades(done + watch) { book -> list.fold(book) { b, t -> MyTrades.add(b, t) } }
+    }
+
     /** Промяна на отворена сделка по id — върху текущия запис (цикълът може току-що да е затворил част). */
     private fun trade(id: String, done: String, change: (MyTrade) -> MyTrade) =
         trades(done) { book -> book.open.firstOrNull { it.id == id }?.let { MyTrades.update(book, change(it)) } ?: book }

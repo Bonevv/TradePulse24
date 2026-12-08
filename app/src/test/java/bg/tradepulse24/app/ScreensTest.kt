@@ -5,7 +5,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import android.graphics.Canvas
 import androidx.compose.ui.test.hasScrollToKeyAction
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -431,6 +434,41 @@ class ScreensTest {
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCardLast() = v61Log().let { shoot("phone-51-card-last", Tab.SIGNALS, "🔔") {
         compose.onAllNodesWithText("🔔", substring = true)[0].performScrollTo()
     } }
+    // Версия 6.2: „＋ Добави сделка“ — сделка без сигнал (отворена сам).
+    private fun chip(text: String) { compose.onAllNodes(hasClickAction() and hasText(text))[0].performScrollTo().performClick(); compose.waitForIdle() }
+    private fun type(label: String, value: String) { compose.onAllNodes(hasSetTextAction() and hasText(label))[0].performScrollTo().performTextInput(value); compose.waitForIdle() }
+    private fun addGold() {
+        compose.onAllNodesWithText("＋ Добави сделка")[0].performScrollTo().performClick(); compose.waitForIdle()
+        chip("XAU/USD"); chip("Купих")
+        type("Стоп", "2636")
+        compose.onAllNodesWithText("2R")[0].performScrollTo().performClick(); compose.waitForIdle()
+        type("Лотове", "0,05")
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAddTrade() = shoot("phone-52-add-trade", Tab.SIGNALS, "＋ Сделка без сигнал · XAU/USD") {
+        addGold()
+        compose.onAllNodesWithText("Бърза цел", substring = true)[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAddTradeAccounts() = shoot("phone-53-add-trade-accounts", Tab.SIGNALS, "Записва се само в телефона") {
+        addGold()
+        compose.onAllNodesWithText("Записва се само в телефона", substring = true)[0].performScrollTo()
+    }
+    private fun v62Book() {
+        val f = app.files
+        val now = nowSeconds()
+        val ftmo = f.accounts().accounts.first { it.id == "acc-ftmo" }
+        val t = bg.tradepulse24.engine.MyTrades.manual(bg.tradepulse24.engine.MyTrades.manualGroup("EURUSD", now - 5400), "EURUSD", -1, 1.0880, 0.5, 1.0910, 1.0820, null,
+            now - 7200, now - 5400, "USD", "отскок от съпротивата", ftmo)
+        f.saveTrades(bg.tradepulse24.engine.MyTrades.add(f.trades(), t))
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneManualCard() = v62Book().let { shoot("phone-54-manual-card", Tab.SIGNALS, "Без сигнал · записана на ръка") {
+        compose.onAllNodesWithText("📝 отскок от съпротивата", substring = true)[0].performScrollTo()
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccountTrade() = shoot("phone-55-account-trade", Tab.ACCOUNTS, "＋ Сделка без сигнал · EUR/USD") {
+        compose.onAllNodesWithText("＋ Сделка")[0].performScrollTo().performClick(); compose.waitForIdle()
+        chip("EUR/USD"); chip("Продадох")
+        type("Стоп", "1.0880")
+        compose.onAllNodes(hasSetTextAction() and hasText("Лотове"))[0].performScrollTo()
+    }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletStrategies() = shoot("tablet-6-strategies", Tab.STRATEGIES, "Препоръката, от най-вероятната")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletAccounts() = shoot("tablet-5-accounts", Tab.ACCOUNTS, "Моите правила")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали") { scrollTo("h-active") }

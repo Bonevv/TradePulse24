@@ -513,7 +513,7 @@ object SignalNews {
         return if (e is SignalEvent.New || e is SignalEvent.Filled) trades.open.filter { it.pair == e.signal.pair }.map { it.id } else emptyList()
     }
 
-    private fun strategies(g: MyNews.Group) = g.trades.map { it.strategyName }.distinct().joinToString()
+    private fun strategies(g: MyNews.Group) = g.trades.map { if (it.noSignal) "без сигнал" else it.strategyName }.distinct().joinToString()
 
     /** Към събитието: има ли моя сделка по сигнала; без такава — дали трябва да правя нещо и дали новият вход е срещу моя отворена сделка. */
     fun note(e: SignalEvent, trades: TradeBook): String {
@@ -522,7 +522,8 @@ object SignalNews {
         val other = MyNews.groups(trades.open.filter { it.pair == s.pair })
         return when (e) {
             is SignalEvent.StopMoved, is SignalEvent.Closed ->
-                "Нямаш сделка по него — не правиш нищо" + (if (other.isEmpty()) "" else " (${other.joinToString { it.label }} е по друг сигнал)")
+                "Нямаш сделка по него — не правиш нищо" + (if (other.isEmpty()) "" else
+                    " (" + other.joinToString("; ") { g -> g.label + if (g.trades.all { it.noSignal }) " е без сигнал" else " е по друг сигнал" } + ")")
             is SignalEvent.New, is SignalEvent.Filled -> other.joinToString(". ") { g ->
                 when {
                     s.direction == 0 -> "Имаш отворена ${g.label.removePrefix("твоята ")} (${strategies(g)})"
