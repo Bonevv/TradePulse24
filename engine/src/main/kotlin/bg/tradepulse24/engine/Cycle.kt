@@ -48,6 +48,9 @@ data class CycleState(
     val log: List<Announcement> = emptyList(),
     /** Казаните уроци от вечерния преглед — всеки се казва веднъж (не се чистят като announced). */
     val lessons: Set<String> = emptySet(),
+    /** Колко мести новината всеки инструмент (Chance.newsMoves) и кога е сметнато — веднъж на час. */
+    val moves: List<Chance.NewsMove> = emptyList(),
+    val movesAt: Long = 0,
 )
 
 data class CycleReport(val prices: UpdateReport?, val signals: Int, val announcements: List<Announcement>, val errors: List<String>)
@@ -172,6 +175,14 @@ class Cycle(
             writeAtomic(files.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now)))
         }
 
+        // Колко мести новината всеки инструмент — от свещите и календара в телефона (веднъж на час): за напомнянията и картите.
+        if (now - state.movesAt >= 3600 || state.moves.isEmpty())
+            state = state.copy(moves = Chance.newsMoves(files.calendar().events, now) { pair -> files.store.bars(pair, Bars.M15) }, movesAt = now)
+        val quotesNow = files.store.state().quotes
+        /** Редът „колко мести новината“ за моите сделки на инструмента — срещу най-близкия им стоп. */
+        fun moveLine(e: CalendarEvent, g: MyNews.Group): String? =
+            Chance.moveLine(Chance.find(state.moves, g.pair, e.currency), Chance.stopDistance(g.trades, quotesNow[g.pair]?.price))
+
         // 2а. Моите сделки: стоп, цели, изход или нов стоп на стратегията; резултатът на стратегията за „ти срещу плана“.
         val book = files.trades()
         val signals = files.run()?.signals.orEmpty()
@@ -182,7 +193,7 @@ class Cycle(
         if (checked != book) files.saveTrades(checked)
         alerts.forEach { announce(it) }
         // Новина и уикенд за отворените сделки извън правилата на prop фирмите.
-        MyTrades.reminders(checked, files.accounts().accounts, files.calendar().events, now, speakTrades, ::newsCovered).forEach { announce(it) }
+        MyTrades.reminders(checked, files.accounts().accounts, files.calendar().events, now, speakTrades, ::moveLine, ::newsCovered).forEach { announce(it) }
 
         // 2б. Моите сметки: лимити, „Моите правила“, теглене, скалиране, новини, уикенд; equity при нулирането на деня.
         val accounts = files.accounts()
@@ -321,7 +332,7 @@ class Cycle(
         for (e in calendar.events) {
             if (e.currency !in Instruments.CURRENCIES || !settings.impactOk(e.impact)) continue
             val ahead = e.time - now
-            val before = MyNews.before(e, openNow, accountsNow)
+            val before = MyNews.before(e, openNow, accountsNow) { g -> moveLine(e, g) }
             // С отворена засегната сделка — поне 20 мин преди новината: време да решиш какво да правиш с нея.
             val lead = if (before != null) maxOf(settings.eventMinutes, 20) else settings.eventMinutes
             if (settings.remindsEvent(e) && ahead > 0 && ahead <= lead * 60 + 450) {

@@ -36,16 +36,18 @@ object MyNews {
     private fun cap(s: String) = s.replaceFirstChar { it.uppercase() }
 
     /**
-     * Преди новината: по-добри данни (ястребов тон) — в полза или срещу всяка засегната сделка; правилото на prop фирмата, ако
-     * сметката има такова; и съвет за стопа. null — новината не засяга отворена моя сделка.
+     * Преди новината: по-добри данни (ястребов тон) — в полза или срещу всяка засегната сделка; колко обикновено мести новината
+     * инструмента срещу стопа (move, по веднъж на инструмент); правилото на prop фирмата, ако сметката има такова; и съвет за стопа.
+     * null — новината не засяга отворена моя сделка.
      */
-    fun before(e: CalendarEvent, open: List<MyTrade>, accounts: List<PropAccount> = emptyList()): Hit? {
+    fun before(e: CalendarEvent, open: List<MyTrade>, accounts: List<PropAccount> = emptyList(), move: (Group) -> String? = { null }): Hit? {
         val hit = groups(open).filter { Impact.sign(it.pair, e.currency) != 0 }
         if (hit.isEmpty()) return null
         val k = Impact.kind(e)
         val (good, bad) = if (k == Impact.Kind.TALK) "ястребов тон" to "гълъбов" else "по-добри данни" to "по-слаби"
         val lines = ArrayList<String>()
         val spoken = ArrayList<String>()
+        val moved = HashSet<String>()
         for (g in hit.take(4)) {
             val s = Impact.sign(g.pair, e.currency)
             val help = s * g.dir > 0
@@ -54,6 +56,7 @@ object MyNews {
                 else -> {
                     lines.add("$MINE ${cap(g.label)}: $good за ${e.currency} — ${if (help) "в нейна полза" else "срещу нея"}, $bad — ${if (help) "срещу нея" else "в нейна полза"}.")
                     spoken.add("Имаш отворена ${g.spoken.removePrefix("твоята ")}: $good ${if (help) "са в нейна полза" else "са срещу нея"}.")
+                    if (moved.add(g.pair)) move(g)?.let { lines.add(it) }
                 }
             }
         }

@@ -560,9 +560,10 @@ object MyTrades {
     /**
      * Напомняния за отворените истински сделки извън правилата на prop фирмите (тях ги напомня Prop.reminders):
      * важна новина до 20 мин за валута на сделката и петък следобед (по Ню Йорк) — уикендът с прескок покрай стопа.
+     * move — редът „колко мести новината“ за сделките на един инструмент (Chance.moveLine).
      */
     fun reminders(book: TradeBook, accounts: List<PropAccount>, events: List<CalendarEvent>, now: Long, speak: Boolean,
-                  covered: (CalendarEvent) -> Boolean = { false }): List<Announcement> {
+                  move: (CalendarEvent, MyNews.Group) -> String? = { _, _ -> null }, covered: (CalendarEvent) -> Boolean = { false }): List<Announcement> {
         val byId = accounts.associateBy { it.id }
         val open = book.open.filter { !it.paper }
         if (open.isEmpty()) return emptyList()
@@ -574,7 +575,7 @@ object MyTrades {
             val hit = news.filter { Impact.sign(it.pair, e.currency) != 0 }
             if (hit.isEmpty()) continue
             val m = (e.time - now) / 60
-            val how = MyNews.before(e, hit)
+            val how = MyNews.before(e, hit) { g -> move(e, g) }
             out.add(Announcement("trades:news:${e.id}", "trade", now, "${MyNews.MINE} Новина след $m мин · ${e.currency}",
                 "${e.titleBg.ifEmpty { e.title }} в ${MarketTime.label(e.time, now)}.\n" + how?.lines.orEmpty().joinToString("\n"),
                 "След $m минути важна новина за ${e.currency}. " + (how?.speech ?: "Имаш отворена сделка по ${names(hit)}."), speak, true, hit.first().pair, about = hit.map { it.id }))

@@ -38,7 +38,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import bg.tradepulse24.engine.Chance
 import bg.tradepulse24.engine.Coach
+import bg.tradepulse24.engine.Impact
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.MyTrade
@@ -466,6 +468,15 @@ private fun EditTradeForm(t: MyTrade, signal: Signal?, vm: MainViewModel, onDele
         dismiss = { TextButton(onClick = onDismiss) { Text("Отказ") } })
 }
 
+/** „📏 Цел 1 преди стопа: ~3 от 10 — по разстоянието…“ с „?“ — как се смята и защо не е предсказание. */
+@Composable
+internal fun ChanceLine(r: Chance.Reach, pair: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+        Text("📏 " + Chance.text(r, pair), fontSize = 13.sp, color = Info, lineHeight = 18.sp, modifier = Modifier.weight(1f))
+        Why("Целта преди стопа", Chance.WHY, Chance.WHY_EXAMPLE)
+    }
+}
+
 /** Стоп или цел, който се копира с докосване (за брокера). */
 @Composable
 private fun CopyStat(label: String, value: Double?, pair: String, color: androidx.compose.ui.graphics.Color, vm: MainViewModel) {
@@ -519,6 +530,15 @@ fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
         val half = if (t.follow) signal?.let { Payoff.half(it) } ?: 0.5 else 0.5
         Payoff.trade(t, half, Payoff.stats(vm.catalog.eval(t.strategy, t.pair)), quotes)?.let {
             Text("🎯 $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+        // Целта преди стопа по разстоянието — мени се с цената; посоката не се гадае.
+        quote?.let { Chance.reach(t, it.price) }?.let { r -> ChanceLine(r, t.pair) }
+        // Следващата важна новина за валутите на сделката (до 12 ч.): в полза или срещу нея и колко обикновено мести инструмента.
+        Impact.relevant(t.pair, state.calendar.events).filter { !it.tentative && it.time in state.now..(state.now + 12 * 3600) }.minByOrNull { it.time }?.let { e ->
+            Text("📰 ${MarketTime.label(e.time, state.now)} · ${e.currency} ${e.titleBg.ifEmpty { e.title }}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Warn,
+                lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
+            MyNews.before(e, listOf(t))?.lines?.firstOrNull()?.let { Hint(it.removePrefix("${MyNews.MINE} "), MaterialTheme.colorScheme.onSurfaceVariant) }
+            Chance.moveLine(Chance.find(state.cycle.moves, t.pair, e.currency), Chance.stopDistance(listOf(t), quote?.price))?.let { Hint(it) }
         }
         for (f in t.fills) Hint("✂ ${num(f.lots)} лота на ${px(f.price, t.pair)}" + (f.money?.let { " · ${signed(it)} ${t.currency}" } ?: "") +
             " · ${MyTrades.REASONS[f.reason] ?: f.reason}" + (if (f.auto) " · автоматично" else "") + " · ${MarketTime.label(f.time, state.now)}", Buy.takeIf { (f.money ?: 0.0) >= 0 } ?: Sell)

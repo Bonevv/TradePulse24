@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import bg.tradepulse24.app.Secrets
 import bg.tradepulse24.engine.Catalog
+import bg.tradepulse24.engine.Chance
 import bg.tradepulse24.engine.Entry
 import bg.tradepulse24.engine.Impact
 import bg.tradepulse24.engine.Instruments
@@ -287,6 +288,16 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
             if (expanded) "" else if (details) " · докосни за лот, цели и „Влязох“" else " · докосни за „Влязох“ и защо")
         if (expanded) {
             Spacer(Modifier.height(6.dp))
+            // Отворена сделка на стратегията: целта преди стопа по разстоянието сега (мени се с цената).
+            quote?.let { Chance.reach(s, it.price) }?.let { r -> ChanceLine(r, s.pair) }
+            // Предстояща важна новина: колко обикновено мести инструмента срещу стопа на сигнала.
+            warnings.firstOrNull { it.upcoming }?.event?.let { e ->
+                val stop = if (s.status == "open") quote?.price?.let { p -> s.stop?.let { (p - it) * dir } }
+                    else verdict?.plan?.let { p -> p.stop?.let { abs(p.entry - it) } }
+                Chance.find(state.cycle.moves, s.pair, e.currency)?.takeIf { it.count >= Chance.MIN_NEWS }?.let { m ->
+                    Chance.moveLine(m, stop?.takeIf { it > 0 }, "стопа")?.let { Hint(it, MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
             if (!details) {
                 if (s.why.isNotBlank()) Text(s.why, fontSize = 14.sp)
             } else if (s.status == "open") {
