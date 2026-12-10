@@ -491,6 +491,43 @@ object SignalNews {
     }
 
     /**
+     * Без текуща цена изречението не може да каже „влез ли“, но лотът се смята и по нивата на сигнала (вход и стоп) — за основната сметка,
+     * за да не остане сигналът без лот. При две поръчки в двете посоки — за всяка. null — няма сметка, вход или стоп,
+     * сигналът не е текущ или вече си вътре.
+     */
+    fun byLevels(sig: Signal, now: Long, settings: Settings, quotes: Map<String, Quote>, news: List<CalendarEvent>, main: PropStatus?, trades: TradeBook): String? {
+        if (main == null || !sig.current) return null
+        if (trades.open.any { it.signalId == sig.id && it.account == main.account.id }) return null
+        val dirs = if (sig.status == "open") listOf<Int?>(null) else sig.orders.map { it.dir }.distinct().ifEmpty { listOf(null) }
+        val legs = dirs.mapNotNull { MyTrades.draft(sig, it, null) }.filter { it.entry != null && it.stop != null }.distinctBy { it.dir }
+        if (legs.isEmpty()) return null
+        fun p(v: Double) = Speech.price(v, sig.pair)
+        val parts = ArrayList<String>()
+        var sized = false
+        val said = HashSet<String>()
+        for (d in legs) {
+            val entry = d.entry!!
+            val stop = d.stop!!
+            val g = Prop.guard(main, sig.pair, d.dir, entry, stop, now, news, quotes, settings.newsGuardMinutes, book = trades)
+            val where = "${if (d.dir > 0) "покупка" else "продажба"} (вход ${p(entry)}, стоп ${p(stop)})"
+            val no = g.issues.firstOrNull { it.level == "stop" && it.code != "news" }
+            // Едно и също „не“ (дневна пауза…) важи и за другата посока — не се повтаря; „дори 0,01 лота“ зависи от стопа и се казва за всяка.
+            val z = g.sizing
+            if (!said.add(no?.text ?: if (z == null) "conv" else "ok${d.dir}")) continue
+            // Сметката и как е сметнат — при първия сметнат лот; за другата посока — само лотът.
+            val full = !sized
+            if (no == null && z != null) sized = true
+            parts.add(when {
+                no != null -> "$where: ⛔ " + no.text.substringBefore(". ").removeSuffix(".")
+                z == null -> "$where: не мога да го сметна — липсва цена за превръщане в ${main.currency}"
+                full -> "$where: ${Speech.r(g.ruleLots)} лота за ${main.account.name} · ${Risk.explain(z, main.base)}"
+                else -> "$where: ${Speech.r(g.ruleLots)} лота"
+            })
+        }
+        return "Лот по нивата на сигнала — " + parts.joinToString("; ") + if (sized) ". Провери цената при брокера — ако е далеч от входа, моментът може да е изпуснат." else "."
+    }
+
+    /**
      * Двойки (съобщение, ключовете на събитията в него). seen — вече обявените ключове. trades — моите сделки в началото на цикъла
      * (преди да се затворят в дневника): известието е „💼“, когато засяга моя сделка, иначе „📡“ — само сигнал.
      */

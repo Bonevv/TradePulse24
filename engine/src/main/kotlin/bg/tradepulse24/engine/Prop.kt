@@ -174,6 +174,8 @@ data class PropStatus(
 ) {
     val currency: String get() = account.currency
     val reachedTarget: Boolean get() = target != null && profit >= target
+    /** От какво е рискът на сделка: prop — от размера на сметката, лична и на хартия — от баланса. */
+    val base: Double get() = if (account.prop) account.size else balance
 }
 
 data class GuardIssue(
@@ -637,7 +639,7 @@ object Prop {
         st.personalStop?.let { stop(it.text) }
 
         // Колко може да се рискува: рискът на сделка, намален от всеки лимит, който е по-близо.
-        val base = if (a.prop) a.size else st.balance
+        val base = st.base
         var allowed = base * st.riskPct / 100
         var limitBy: String? = null
         fun cap(left: Double?, why: String) { if (left != null && left < allowed) { allowed = left; limitBy = why } }

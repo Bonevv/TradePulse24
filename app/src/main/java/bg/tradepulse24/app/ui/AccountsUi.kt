@@ -493,6 +493,7 @@ fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel, main: Boolean
         }
 
         FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { toggle("calc") }) { Text("🧮 Лот") }
             OutlinedButton(onClick = { toggle("trade") }) { Text("＋ Сделка") }
             if (r != null) OutlinedButton(onClick = { toggle("rules") }) { Text("📋 Правила") }
             if (!a.paper) OutlinedButton(onClick = { toggle("sync") }) { Text("🔄 Синхронизирай") }
@@ -503,6 +504,7 @@ fun AccountCard(a: PropAccount, state: UiState, vm: MainViewModel, main: Boolean
             TextButton(onClick = { toggle("more") }) { Text("⋯ Още") }
         }
         when (page) {
+            "calc" -> ManualTradeForm(state, vm, account = a.id, calc = true) { page = "" }
             "trade" -> ManualTradeForm(state, vm, account = a.id) { page = "" }
             "rules" -> RulesView(a, st, state, vm)
             "sync" -> SyncForm(a, st, vm) { page = "" }

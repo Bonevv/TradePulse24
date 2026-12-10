@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -32,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,7 +76,8 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
     val groups = current.groupBy { it.pair }.entries
         .sortedWith(compareBy({ g -> if (g.value.any { it.status == "open" }) 0 else 1 }, { g -> -g.value.maxOf { it.signalTime } }))
     var only by rememberSaveable { mutableStateOf<String?>(null) }
-    var adding by rememberSaveable { mutableStateOf(false) }
+    // Отворената форма под „Моите сделки“: "" — няма, "calc" — „🧮 Колко лота?“, "add" — „＋ Добави сделка“.
+    var adding by rememberSaveable { mutableStateOf("") }
     val shown = groups.filter { only == null || it.key == only }
     val recent = signals.filter { !it.current && (it.exitTime ?: it.signalTime) >= state.now - 3 * 86400 && (only == null || it.pair == only) }
         .sortedByDescending { it.exitTime ?: it.signalTime }.take(24)
@@ -83,7 +86,12 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
     val rules = state.settings.rules
     val mainStatus = remember(main, state.trades, state.prices, state.now / 60, rules) { main?.let { Prop.status(it, state.trades, state.prices.quotes, state.now, rules) } }
     val many = state.accounts.active.size > 1
-    LazyVerticalGrid(GridCells.Adaptive(360.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // Отвориш ли „🧮 Колко лота?“ или „＋ Добави сделка“, „Моите сделки“ идва горе — формата под тях да се вижда, а не да остане под края на екрана.
+    // Редът преди тях: „status“ и (докато не е избрано как търгуваш) „first“.
+    val grid = rememberLazyGridState()
+    val mineAt = if (state.settings.rulesChosen) 1 else 2
+    LaunchedEffect(adding) { if (adding.isNotEmpty()) grid.animateScrollToItem(mineAt) }
+    LazyVerticalGrid(GridCells.Adaptive(360.dp), state = grid, contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         fullLine("status") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (state.update != null) UpdateBanner(state, vm, openSettings)
@@ -92,16 +100,19 @@ fun SignalsScreen(state: UiState, vm: MainViewModel, openSettings: () -> Unit, o
         }
         if (!state.settings.rulesChosen) fullLine("first") { FirstSteps(state, vm, openAccounts) }
         val mine = state.trades.open
-        // „＋ Добави сделка“ — винаги тук, и без отворени сделки: за сделка, която си отворил сам, без сигнал.
+        // „🧮 Колко лота?“ и „＋ Добави сделка“ — винаги тук, и без отворени сделки: лот по риска за всяка сделка и сделка, отворена сам.
         fullLine("h-mine") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionTitle(if (mine.isEmpty()) "Моите сделки" else "Моите сделки · ${mine.size} отворени", Modifier.weight(1f))
-                TextButton(onClick = { adding = !adding }) { Text(if (adding) "Скрий" else "＋ Добави сделка") }
+            Column {
+                SectionTitle(if (mine.isEmpty()) "Моите сделки" else "Моите сделки · ${mine.size} отворени")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { adding = if (adding == "calc") "" else "calc" }) { Text(if (adding == "calc") "Скрий" else "🧮 Колко лота?") }
+                    OutlinedButton(onClick = { adding = if (adding == "add") "" else "add" }) { Text(if (adding == "add") "Скрий" else "＋ Добави сделка") }
+                }
             }
         }
-        if (adding) fullLine("add-trade") { ManualTradeForm(state, vm) { adding = false } }
+        if (adding.isNotEmpty()) fullLine("form-$adding") { ManualTradeForm(state, vm, calc = adding == "calc") { adding = "" } }
         else if (mine.isEmpty()) fullLine("no-mine") {
-            Hint("По сигнал — „Влязох“ при него. Сделка, отворена сам — „＋ Добави сделка“: следя я в сметката, със стоп и цели.")
+            Hint("Колко лота за даден стоп — „🧮 Колко лота?“. По сигнал — „Влязох“ при него. Сделка, отворена сам — „＋ Добави сделка“: следя я в сметката, със стоп и цели.")
         }
         items(mine, key = { "m-" + it.id }) { MyTradeCard(it, state, vm) }
         fullLine("h-active") {
@@ -270,7 +281,12 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
             verdict?.plan?.takeIf { verdict.tone >= 0 }?.let { p -> Payoff.line(s.pair, p.dir, p.entry, p.stop, p.tp1, p.tp2, Payoff.half(s), p.sizing, eval, catalog.chance(s.key)) }
         }
         if (verdict != null) Text(verdict.text.trim(), color = toneColor(verdict.tone), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 4.dp))
-        else if (quote == null && state.trades.open.none { it.signalId == s.id }) Hint("Няма текуща цена — не мога да кажа дали още може да се влезе.", Warn)
+        else if (quote == null && state.trades.open.none { it.signalId == s.id }) {
+            Hint("Няма текуща цена — не мога да кажа дали още може да се влезе.", Warn)
+            // Лотът все пак се смята — по входа и стопа на сигнала.
+            val byLevels = remember(s, main, state.trades, state.now / 60, news, state.settings) { SignalNews.byLevels(s, state.now, state.settings, state.prices.quotes, news, main, state.trades) }
+            byLevels?.let { Hint(it, MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
         if (payoff != null) Text("🎯 " + payoff.text, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp),
             color = if (payoff.tone < 0) Warn else MaterialTheme.colorScheme.onSurfaceVariant)
         // Важни новини за валутите на инструмента: предстоящи до 4 ч. и излезли до 1 ч. — как засягат точно този сигнал.
@@ -288,6 +304,13 @@ private fun SignalRow(s: Signal, state: UiState, vm: MainViewModel, catalog: Cat
             if (expanded) "" else if (details) " · докосни за лот, цели и „Влязох“" else " · докосни за „Влязох“ и защо")
         if (expanded) {
             Spacer(Modifier.height(6.dp))
+            // Накратко: как е сметнат лотът в изречението (в „Подробно“ е в „Колко да взема“).
+            if (!details) verdict?.takeIf { it.lots != null }?.plan?.sizing?.let { z -> main?.let { st ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Лотът по риска: ${Risk.explain(z, st.base)}", fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    Why("Как се смята лотът", Risk.WHY, Risk.WHY_EXAMPLE)
+                }
+            } }
             // Отворена сделка на стратегията: целта преди стопа по разстоянието сега (мени се с цената).
             quote?.let { Chance.reach(s, it.price) }?.let { r -> ChanceLine(r, s.pair) }
             // Предстояща важна новина: колко обикновено мести инструмента срещу стопа на сигнала.
@@ -385,20 +408,13 @@ private fun Plan(pair: String, dir: Int, entry: Double, stop: Double, own: List<
         main?.let { Prop.guard(it, pair, dir, entry, stop, state.now, state.calendar.events, state.prices.quotes, state.settings.newsGuardMinutes, book = state.trades) }
     }
     val stops = g?.issues?.filter { it.level == "stop" }.orEmpty()
-    // Пауза заради новина: лотът важи след нея.
-    val newsOnly = stops.isNotEmpty() && stops.all { it.code == "news" }
-    val z = g?.sizing?.takeIf { !it.tooSmall && (stops.isEmpty() || newsOnly) }
+    val z = g?.sizing?.takeIf { !it.tooSmall && (stops.isEmpty() || g?.newsOnly == true) }
     val inst = Instruments.get(pair)
     Column(Modifier.fillMaxWidth().padding(top = 8.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)).padding(10.dp)) {
         Text("Колко да взема · $where", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         if (main == null) Hint("Добави сметка в „Сметки“ (лична, prop или на хартия) — тогава тук е лотът.")
         // Паузата за новина е в изречението и обяснението горе — тук само „След новината: …“.
-        if (!newsOnly) stops.firstOrNull()?.let { Hint("⛔ " + it.text, Sell) }
-        if (main != null && g != null && z != null) {
-            Text((if (newsOnly) "След новината: " else "") + "${if (dir > 0) "Купи" else "Продай"} ${num(z.lots)} лота", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = dirColor(dir), modifier = Modifier.padding(top = 4.dp))
-            Hint("${main.account.name}: риск ${money(z.actualRisk)} ${z.currency} (${Speech.r(main.riskPct)}% на сделка) · стоп ${num(z.stopPips, 1)} пипса · 1 пипс = ${num(z.pipValue * z.lots)} ${z.currency}")
-            for (i in g.issues.filter { it.level != "stop" }) Hint((if (i.level == "warn") "⚠ " else "ℹ ") + i.text, if (i.level == "warn") Warn else Muted)
-        } else if (main != null && g != null && stops.isEmpty() && g.sizing == null) Hint("Не мога да сметна лота: липсва цена за превръщане в ${main.currency}. Натисни „Обнови“.", Warn)
+        if (main != null && g != null) LotBlock(g, main, dir, showNews = false)
         Text("Примерни цели (TP)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         for (t in Risk.targets(entry, stop, dir, own)) {
             val pips = if (inst != null) (t.price - entry) * dir / inst.pip else null

@@ -51,6 +51,7 @@ import bg.tradepulse24.engine.GuardResult
 import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropAccount
 import bg.tradepulse24.engine.PropStatus
+import bg.tradepulse24.engine.Risk
 import bg.tradepulse24.engine.Signal
 import bg.tradepulse24.engine.Speech
 import kotlin.math.abs
@@ -252,7 +253,7 @@ private fun AccountRows(p: Pick, onToggle: (String) -> Unit, onLots: (String, St
                 }
                 val l = p.lots(id)
                 val s = p.suggested(id)
-                if (!p.prefill && l != null && s != null && l > s * 1.1 + 0.005) Hint("Лотът е над този по правилата — сделката ще се брои извън правилата.", Warn)
+                if (l != null && s != null && l > s * 1.1 + 0.005) Hint("Лотът е над този по правилата — сделката ще се брои извън правилата.", Warn)
                 for (i in g.issues) Hint((when (i.level) { "stop" -> if (i.code == "news") "⏳ " else "⛔ "; "warn" -> "⚠ "; else -> "ℹ " }) + i.text, when (i.level) { "stop" -> if (i.code == "news") Warn else Sell; "warn" -> Warn; else -> Muted })
                 if (a?.paper == true) Hint("На хартия: следя я като истинска, но не влиза в истинските сметки и резултати.", Info)
             } else if (a == null) Hint(if (accounts.isEmpty()) "Добави сметка в „Сметки“ (лична, prop или на хартия) — тогава предлагам лота и пазя лимитите."
@@ -262,14 +263,63 @@ private fun AccountRows(p: Pick, onToggle: (String) -> Unit, onLots: (String, St
 }
 
 /**
+ * Лотът по правилата за една сметка — голям, с това как е сметнат (риск в пари и %, стоп в пипсове, стойност на пипса) и какво пречи.
+ * showNews — да се каже ли паузата за новина (в „Колко да взема“ при сигнала тя вече е в изречението горе).
+ */
+@Composable
+internal fun LotBlock(g: GuardResult, st: PropStatus, dir: Int, showNews: Boolean = true) {
+    val stops = g.issues.filter { it.level == "stop" }
+    val z = g.sizing?.takeIf { !it.tooSmall && (stops.isEmpty() || g.newsOnly) }
+    if (g.newsOnly) { if (showNews) Hint("⏳ " + stops.first().text, Warn) }
+    else stops.firstOrNull()?.let { Hint("⛔ " + it.text, Sell) }
+    if (z != null) {
+        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text((if (g.newsOnly) "След новината: " else "") + "${if (dir > 0) "Купи" else "Продай"} ${num(z.lots)} лота", fontSize = 20.sp,
+                fontWeight = FontWeight.Bold, color = dirColor(dir), modifier = Modifier.weight(1f, fill = false))
+            Why("Как се смята лотът", Risk.WHY, Risk.WHY_EXAMPLE)
+        }
+        Hint("${(if (st.account.paper) "📝 " else "") + st.account.name}: ${Risk.explain(z, st.base)}")
+        for (i in g.issues.filter { it.level != "stop" }) Hint((if (i.level == "warn") "⚠ " else "ℹ ") + i.text, if (i.level == "warn") Warn else Muted)
+    } else if (stops.isEmpty() && g.sizing == null) Hint("Не мога да сметна лота: липсва цена за превръщане в ${st.currency}. Натисни „Обнови“.", Warn)
+}
+
+/** „🧮 Колко лота?“: сметките (при няколко — избор) и лотът по правилата за всяка. ready — входът и стопът са въведени и верни. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CalcRows(p: Pick, dir: Int, ready: Boolean, onToggle: (String) -> Unit) {
+    val accounts = p.accounts
+    if (accounts.isEmpty()) {
+        Hint("Добави сметка в „Сметки“ (лична, prop или на хартия) — лотът се смята от размера ѝ и риска на сделка в „Моите правила“.", Warn)
+        return
+    }
+    if (accounts.size > 1) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (a in accounts.sortedBy { p.order(it.id) }) FilterChip(a.id in p.chosen, { onToggle(a.id) }, label = { Text((if (a.paper) "📝 " else "") + a.name, fontSize = 12.sp) })
+    }
+    val rows = p.rows.filter { id -> accounts.any { it.id == id } }
+    if (rows.isEmpty()) Hint("Избери сметка.", Warn)
+    if (!ready) return
+    for (id in rows) {
+        val g = p.guards[id] ?: continue
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            if (rows.size > 1) Text(accounts.first { it.id == id }.let { (if (it.paper) "📝 " else "") + it.name }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            LotBlock(g, p.statuses.getValue(id), dir)
+        }
+    }
+}
+
+/**
  * „＋ Добави сделка“ — сделка, която си отворил сам, без сигнал (или по сигнал, който вече го няма). Следи се като останалите:
  * в сметката и лимитите, със стоп и цели (затварям в дневника при тях), с известия и в историята.
  * Лотът се въвежда (сделката вече е при брокера); пазачът казва какво би предложил и какво пречи, но не спира записа —
  * при „не“ сделката се брои извън правилата. account — сметката, от чиято карта е отворен формулярът.
+ *
+ * calc — „🧮 Колко лота?“: същите полета, но преди сделката — казва лота по „Моите правила“ и лимитите и не записва нищо.
+ * „Влязох — запиши“ минава към записа със същите нива и предложения лот в полето (можеш да го смениш, ако при брокера е друг).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, onDismiss: () -> Unit) {
+fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, calc: Boolean = false, onDismiss: () -> Unit) {
+    var calcMode by rememberSaveable { mutableStateOf(calc) }
     var pair by rememberSaveable { mutableStateOf("") }
     var dir by rememberSaveable { mutableStateOf(0) }
     val quote = state.prices.quotes[pair]
@@ -277,7 +327,8 @@ fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, 
     var stop by rememberSaveable(pair) { mutableStateOf("") }
     var tp1 by rememberSaveable(pair) { mutableStateOf("") }
     var tp2 by rememberSaveable(pair) { mutableStateOf("") }
-    var chosenText by rememberSaveable { mutableStateOf(account ?: state.accounts.main?.id ?: NONE) }
+    // В калкулатора „Без сметка“ няма смисъл (лотът е от сметката) — по подразбиране основната или първата.
+    var chosenText by rememberSaveable { mutableStateOf(account ?: state.accounts.main?.id ?: (if (calc) state.accounts.active.firstOrNull()?.id else null) ?: NONE) }
     var custom by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
     var note by rememberSaveable { mutableStateOf("") }
     // Кога си влязъл: ден (преди колко дни) и час по София; по подразбиране — сега.
@@ -293,88 +344,108 @@ fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, 
     val future = openedAt != null && openedAt > state.now + 59
     // Пауза за новина е за нов вход: сделка отпреди 15+ минути не е „извън правилата“ заради нея.
     val late = openedAt != null && openedAt < state.now - 900
-    val pick = Pick(state, chosenText, custom, pair, dir, e, stopValue, prefill = false)
+    // От калкулатора в полето е предложеният лот (влизаш сега по правилата); при „＋ Добави сделка“ — въвеждаш го ти.
+    val pick = Pick(state, chosenText, custom, pair, dir, e, stopValue, prefill = calc)
     fun outside(id: String) = pick.guards[id]?.let { g -> g.blocked && !(g.newsOnly && late) } == true
     val name = Instruments.get(pair)?.name
-    InlineForm("＋ Сделка без сигнал" + (name?.let { " · $it" } ?: ""),
+    val levelsOk = e != null && stopValue != null && !wrongStop
+    InlineForm((if (calcMode) "🧮 Колко лота" else "＋ Сделка без сигнал") + (name?.let { " · $it" } ?: ""),
         content = {
             Column {
-                Hint("За сделка, която си отворил сам. Следя я като останалите: в сметката и лимитите, със стоп и цели, с известия и в историята.")
+                Hint(if (calcMode) "Избери инструмента, посоката, входа и стопа — казвам колко лота по „Моите правила“ и лимитите на сметката. Нищо не се записва, докато не натиснеш „Влязох“."
+                    else "За сделка, която си отворил сам. Следя я като останалите: в сметката и лимитите, със стоп и цели, с известия и в историята.")
                 FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (i in Instruments.ALL) FilterChip(pair == i.key, { pair = i.key }, label = { Text(i.name, fontSize = 12.sp) })
                 }
                 if (pair.isEmpty()) Hint("Избери инструмента.", Info)
                 else {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(dir > 0, { dir = 1 }, label = { Text("Купих") })
-                        FilterChip(dir < 0, { dir = -1 }, label = { Text("Продадох") })
+                        FilterChip(dir > 0, { dir = 1 }, label = { Text(if (calcMode) "Купувам" else "Купих") })
+                        FilterChip(dir < 0, { dir = -1 }, label = { Text(if (calcMode) "Продавам" else "Продадох") })
                     }
-                    if (dir == 0) Hint("Купи или продаде?", Info)
+                    if (dir == 0) Hint(if (calcMode) "Купуваш или продаваш?" else "Купи или продаде?", Info)
                 }
                 if (pair.isNotEmpty() && dir != 0) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                        NumberField("Цена на входа", entry, Modifier.weight(1f)) { entry = it }
+                        NumberField(if (calcMode) "Вход" else "Цена на входа", entry, Modifier.weight(1f)) { entry = it }
                         NumberField("Стоп", stop, Modifier.weight(1f)) { stop = it }
                     }
-                    Hint(quote?.let { "Сега ${px(it.price, pair)} (${MarketTime.label(it.time, state.now)}) — входът е цената при брокера." } ?: "Няма текуща цена — въведи цената от брокера.")
+                    Hint(if (calcMode) quote?.let { "Сега ${px(it.price, pair)} (${MarketTime.label(it.time, state.now)}) — за пазарна поръчка остави текущата цена, за Limit или Stop поръчка въведи нейната." }
+                            ?: "Няма текуща цена — въведи входа от брокера."
+                        else quote?.let { "Сега ${px(it.price, pair)} (${MarketTime.label(it.time, state.now)}) — входът е цената при брокера." } ?: "Няма текуща цена — въведи цената от брокера.")
                     when {
                         wrongStop -> Hint("Стопът е от грешната страна на входа.", Warn)
-                        stopValue == null -> Hint("Без стоп рискът не е известен: сделката се брои извън правилата и не мога да кажа лота по правилата. Сложи стоп и при брокера.", Warn)
+                        stopValue == null && calcMode -> Hint("Въведи стопа — от него зависи лотът: по-далечен стоп — по-малко лотове за същия риск.", Info)
+                        stopValue == null -> Hint("Без стоп рискът не е известен и не мога да кажа лота по правилата — въведи стопа (и го сложи при брокера). Без него сделката се брои извън правилата.", Warn)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        NumberField("Цел 1", tp1, Modifier.weight(1f)) { tp1 = it }
+                    // Калкулаторът: отговорът е лотът — веднага под входа и стопа.
+                    if (calcMode) CalcRows(pick, dir, levelsOk) { chosenText = pick.toggle(it) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = if (calcMode) 6.dp else 0.dp)) {
+                        NumberField(if (calcMode) "Цел 1 (по желание)" else "Цел 1", tp1, Modifier.weight(1f)) { tp1 = it }
                         NumberField("Цел 2 (по желание)", tp2, Modifier.weight(1f)) { tp2 = it }
                     }
                     badTarget?.let { Hint(it, Warn) }
-                    if (e != null && stopValue != null && !wrongStop) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (levelsOk) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Бърза цел:", fontSize = 12.sp, color = Muted, modifier = Modifier.align(Alignment.CenterVertically))
-                        for (k in R_TARGETS) TextButton(onClick = { tp1 = field(rTarget(e, stopValue, dir, k), pair); tp2 = "" }) { Text("${Speech.r(k)}R", fontSize = 12.sp) }
+                        for (k in R_TARGETS) TextButton(onClick = { tp1 = field(rTarget(e!!, stopValue!!, dir, k), pair); tp2 = "" }) { Text("${Speech.r(k)}R", fontSize = 12.sp) }
                     }
-                    // Цената вече е отвъд стопа или целта — при следващата проверка ще се затвори.
+                    // Цената вече е отвъд стопа или целта — при следващата проверка ще се затвори (само при запис: в калкулатора входът може да е бъдеща поръчка).
                     val fresh = quote?.takeIf { state.now - it.time <= 3 * 3600 }?.price
-                    if (fresh != null && state.settings.autoClose && !wrongStop && badTarget == null) when {
+                    if (!calcMode && fresh != null && state.settings.autoClose && !wrongStop && badTarget == null) when {
                         stopValue != null && (fresh - stopValue) * dir <= 0 -> Hint("Цената сега (${px(fresh, pair)}) е отвъд стопа — ще затворя сделката веднага. Провери стопа.", Sell)
                         listOfNotNull(t1, t2).any { (fresh - it) * dir >= 0 } -> Hint("Цената сега (${px(fresh, pair)}) вече е отвъд целта — ще я взема веднага. Провери целите.", Warn)
                     }
-                    Hint(modeHint(follow = false))
-                    // Кога си влязъл при брокера.
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                        Text("Влязох", fontSize = 13.sp, modifier = Modifier.padding(end = 4.dp))
-                        TextButton(onClick = { if (ago < 30) ago++ }, enabled = ago < 30) { Text("‹") }
-                        Text(MarketTime.dayAgo(state.now, ago), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        TextButton(onClick = { if (ago > 0) ago-- }, enabled = ago > 0) { Text("›") }
-                        OutlinedTextField(time, { v -> time = v.filter { it.isDigit() || it == ':' || it == '.' }.take(5) }, Modifier.width(96.dp), singleLine = true,
-                            label = { Text("Час", fontSize = 12.sp) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = openedAt == null || future)
+                    if (!calcMode) {
+                        Hint(modeHint(follow = false))
+                        // Кога си влязъл при брокера.
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                            Text("Влязох", fontSize = 13.sp, modifier = Modifier.padding(end = 4.dp))
+                            TextButton(onClick = { if (ago < 30) ago++ }, enabled = ago < 30) { Text("‹") }
+                            Text(MarketTime.dayAgo(state.now, ago), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            TextButton(onClick = { if (ago > 0) ago-- }, enabled = ago > 0) { Text("›") }
+                            OutlinedTextField(time, { v -> time = v.filter { it.isDigit() || it == ':' || it == '.' }.take(5) }, Modifier.width(96.dp), singleLine = true,
+                                label = { Text("Час", fontSize = 12.sp) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = openedAt == null || future)
+                        }
+                        if (openedAt == null) Hint("Часът е като 14:30.", Warn)
+                        else if (future) Hint("Този час още не е дошъл.", Warn)
+                        else if (late) Hint("Стопът и целите се следят от сега нататък — преди записа не ги проверявам (може да са били други).", Muted)
                     }
-                    if (openedAt == null) Hint("Часът е като 14:30.", Warn)
-                    else if (future) Hint("Този час още не е дошъл.", Warn)
-                    else if (late) Hint("Стопът и целите се следят от сега нататък — преди записа не ги проверявам (може да са били други).", Muted)
                     // Колко може да спечели — с лота на първата сметка.
                     val lotsNow = pick.rows.firstOrNull()?.let { pick.lots(it) }
-                    if (e != null && stopValue != null && !wrongStop) {
-                        val perR = lotsNow?.let { Payoff.perR(pair, e, stopValue, it, pick.currency) { p -> state.prices.quotes[p]?.price } }
-                        Payoff.line(pair, dir, e, stopValue, t1, t2, 0.5, perR, pick.currency, null, null)?.let { pay ->
+                    if (levelsOk) {
+                        val perR = lotsNow?.let { Payoff.perR(pair, e!!, stopValue!!, it, pick.currency) { p -> state.prices.quotes[p]?.price } }
+                        Payoff.line(pair, dir, e!!, stopValue!!, t1, t2, 0.5, perR, pick.currency, null, null)?.let { pay ->
                             Text("🎯 " + pay.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
                         }
                     }
-                    AccountRows(pick, { chosenText = pick.toggle(it) }) { id, v -> custom = custom + (id to v) }
-                    if (pick.rows.any(::outside)) Hint("Пазачът казва „не“. Записвам я, защото вече е при брокера, но се брои извън правилата.", Sell)
-                    else if (pick.blocked) Hint("Паузата за новината е за нов вход — сделката ти е отпреди нея и не се брои извън правилата.", Muted)
-                    OutlinedTextField(note, { note = it.take(200) }, Modifier.fillMaxWidth(), label = { Text("Бележка (по желание): защо влезе", fontSize = 12.sp) }, maxLines = 2)
-                    Hint("Записва се само в телефона. " + (if (state.settings.autoClose) "Затварям я в дневника при стоп или цел и ти казвам какво да направиш при брокера." else "Напомням при стопа и целите; затваряш с „Затвори“.") +
-                        " Брокерът не се пипа.")
+                    if (calcMode) Hint("Лотът е за въведения вход. Ако при брокера влезеш на друга цена или със стоп на друго място — смени ги тук. „Влязох“ записва сделката със същите нива и лот.", Muted)
+                    else {
+                        AccountRows(pick, { chosenText = pick.toggle(it) }) { id, v -> custom = custom + (id to v) }
+                        if (pick.rows.any(::outside)) Hint("Пазачът казва „не“. Записвам я, защото вече е при брокера, но се брои извън правилата.", Sell)
+                        else if (pick.blocked) Hint("Паузата за новината е за нов вход — сделката ти е отпреди нея и не се брои извън правилата.", Muted)
+                        OutlinedTextField(note, { note = it.take(200) }, Modifier.fillMaxWidth(), label = { Text("Бележка (по желание): защо влезе", fontSize = 12.sp) }, maxLines = 2)
+                        Hint("Записва се само в телефона. " + (if (state.settings.autoClose) "Затварям я в дневника при стоп или цел и ти казвам какво да направиш при брокера." else "Напомням при стопа и целите; затваряш с „Затвори“.") +
+                            " Брокерът не се пипа.")
+                    }
                 }
             }
         },
         confirm = {
-            Button(onClick = {
+            if (calcMode) Button(onClick = {
+                // Към записа: влизаш сега — часът е сегашният.
+                calcMode = false; ago = 0; time = MarketTime.hm(state.now)
+            }, enabled = pair.isNotEmpty() && dir != 0 && e != null && e > 0 && !wrongStop && badTarget == null) { Text("✅ Влязох — запиши") }
+            else Button(onClick = {
                 vm.addManualTrade(pair, dir, e!!, pick.entries(::outside), stopValue, t1, t2, openedAt!!, note)
                 onDismiss()
             }, enabled = pair.isNotEmpty() && dir != 0 && e != null && e > 0 && !wrongStop && badTarget == null && pick.ready && openedAt != null && !future) {
                 Text(if (pick.rows.size > 1) "Запиши в ${pick.rows.size}" else "Запиши")
             }
         },
-        dismiss = { TextButton(onClick = onDismiss) { Text("Отказ") } })
+        dismiss = {
+            if (calc && !calcMode) TextButton(onClick = { calcMode = true }) { Text("‹ Лот") }
+            TextButton(onClick = onDismiss) { Text(if (calcMode) "Затвори" else "Отказ") }
+        })
 }
 
 /** „Затвори“: цената при брокера, причината и колко лота (по-малко — частично затваряне, сделката остава с останалите). */

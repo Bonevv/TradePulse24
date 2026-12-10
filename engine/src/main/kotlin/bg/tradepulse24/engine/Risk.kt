@@ -1,5 +1,7 @@
 package bg.tradepulse24.engine
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.math.abs
 import kotlin.math.floor
 
@@ -57,6 +59,26 @@ object Risk {
         val used = if (tooSmall) 0.01 else lots
         return Sizing(used, used * inst.contract, riskMoney, stopPips * pipValue * used, stopPips, pipValue, account, tooSmall)
     }
+
+    /**
+     * Как е сметнат лотът — едно изречение: рискът в пари и като % от сметката (base — размерът ѝ, от който е рискът),
+     * стопът в пипсове и колко струва 1 пипс при този лот. „риск 50 $ (0,5% от сметката) · стоп 20 пипса · 1 пипс = 2,5 $“.
+     */
+    fun explain(z: Sizing, base: Double): String {
+        val pct = if (base > 0) " (${Prop.pct(z.actualRisk / base * 100)} от сметката)" else ""
+        val pips = BigDecimal(z.stopPips).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().replace('.', ',')
+        return "риск ${Prop.money(z.actualRisk, z.currency)}$pct · стоп $pips пипса · 1 пипс = ${Prop.money(z.pipValue * z.lots, z.currency)}"
+    }
+
+    /** „Как се смята лотът“ — за „?“ при лота. */
+    const val WHY = "Лотът е такъв, че ако цената стигне стопа, да загубиш риска на сделка от „Моите правила“ (например 0,5% от сметката) — не повече.\n\n" +
+        "Лот = риск в пари ÷ (стоп в пипсове × стойност на 1 пипс при 1 лот).\n\n" +
+        "По-далечен стоп — по-малко лотове; по-близък — повече. Загубата при стопа е една и съща. " +
+        "Ако дневният лимит, рискът в отворените сделки или рискът в една валута оставят по-малко място, лотът се намалява до него. " +
+        "Закръгля се надолу до 0,01 лота. Спредът и комисионата не са включени — истинската загуба при стопа е малко по-голяма."
+    const val WHY_EXAMPLE = "Сметка 10 000 $, риск 0,5% → 50 $. EUR/USD със стоп 25 пипса; 1 пипс при 1 лот = 10 $.\n" +
+        "Лот = 50 ÷ (25 × 10) = 0,2 лота.\n" +
+        "Със стоп 50 пипса — 0,1 лота. И в двата случая при стопа губиш 50 $."
 
     /** Примерни цели в R (1R = разстоянието до стопа) + целите на самата стратегия. */
     fun targets(entry: Double, stop: Double, dir: Int, own: List<Pair<String, Double?>> = emptyList()): List<Target> {
