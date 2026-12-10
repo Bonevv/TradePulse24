@@ -120,8 +120,8 @@ object Feeds {
     fun tag(text: String, base: List<String> = emptyList()): List<String> =
         (base + TAGS.filter { it.second.containsMatchIn(text) }.map { it.first }).distinct()
 
-    /** Свързаните инструменти: двойките с валутата; златото — при XAU и USD. */
-    fun pairsFor(currencies: Collection<String>): List<String> = Instruments.ALL.filter { inst ->
+    /** Свързаните инструменти от осемте със сигнали: двойките с валутата; златото — при XAU и USD. */
+    fun pairsFor(currencies: Collection<String>): List<String> = Instruments.CORE.filter { inst ->
         inst.currencies.any { it in currencies } || (inst.key == "XAUUSD" && "XAU" in currencies)
     }.map { it.key }
 }

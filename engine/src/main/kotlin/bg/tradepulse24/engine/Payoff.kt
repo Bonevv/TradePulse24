@@ -85,7 +85,7 @@ object Payoff {
     /** Пари за 1R (от входа до стопа) при lots, във валутата на сметката. null — липсва курс за превръщане. */
     fun perR(pair: String, entry: Double, stop: Double, lots: Double, currency: String, quote: (String) -> Double?): Double? {
         val inst = Instruments.get(pair) ?: return null
-        val conv = Risk.rate(inst.quote, currency) { p -> if (p == pair) entry else quote(p) } ?: return null
+        val conv = Risk.conv(inst, currency, entry, quote) ?: return null
         return abs(entry - stop) * inst.contract * lots * conv
     }
 

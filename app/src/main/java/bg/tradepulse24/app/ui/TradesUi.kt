@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -24,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +57,7 @@ import bg.tradepulse24.engine.Risk
 import bg.tradepulse24.engine.Signal
 import bg.tradepulse24.engine.Speech
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Число от полето: приема и запетая, и точка. */
@@ -81,6 +84,19 @@ internal fun modeHint(follow: Boolean, signal: Boolean = true): String = if (fol
 internal fun rTarget(entry: Double, stop: Double, dir: Int, k: Double): Double = entry + dir * k * kotlin.math.abs(entry - stop)
 
 private val R_TARGETS = listOf(1.0, 1.5, 2.0, 3.0)
+
+/** Инструментите без сигнали (кръстосаните двойки и среброто) — само за твои сделки и калкулатора. */
+private val OTHERS = Instruments.ALL.filter { !it.core }
+
+/** Защо няма цена за избрания инструмент и какво да направиш. */
+private fun noQuote(state: UiState, name: String, calc: Boolean): String {
+    val what = if (calc) "входа" else "цената"
+    return when {
+        state.refreshing -> "Тегля цената на $name… Междувременно може да въведеш $what от брокера."
+        !state.keyset().hasPrices -> "Няма ключ за цени — въведи $what от брокера (ключ: Настройки → Ключове)."
+        else -> "Няма текуща цена за $name — въведи $what от брокера. Ако източникът на цени я дава, ще дойде след малко."
+    }
+}
 
 /**
  * Формуляр направо в картата (не в отделен прозорец): клавиатурата не закрива сигнала, а формулярът се вижда до цените му.
@@ -347,7 +363,16 @@ fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, 
     // От калкулатора в полето е предложеният лот (влизаш сега по правилата); при „＋ Добави сделка“ — въвеждаш го ти.
     val pick = Pick(state, chosenText, custom, pair, dir, e, stopValue, prefill = calc)
     fun outside(id: String) = pick.guards[id]?.let { g -> g.blocked && !(g.newsOnly && late) } == true
-    val name = Instruments.get(pair)?.name
+    val inst = Instruments.get(pair)
+    val name = inst?.name
+    var more by rememberSaveable { mutableStateOf(false) }
+    // Избран инструмент: цената му (и курсът за превръщане в сметката) се тегли, ако я няма — с малко изчакване, ако още избираш.
+    LaunchedEffect(pair) { if (pair.isNotEmpty()) { delay(1200); vm.watchPair(pair) } }
+    // Цената дойде след избора — входът се попълва с нея (веднъж; после е твой).
+    var filled by rememberSaveable(pair) { mutableStateOf(quote != null) }
+    LaunchedEffect(pair, quote != null) {
+        if (!filled && quote != null) { if (entry.isEmpty()) entry = field(quote.price, pair); filled = true }
+    }
     val levelsOk = e != null && stopValue != null && !wrongStop
     InlineForm((if (calcMode) "🧮 Колко лота" else "＋ Сделка без сигнал") + (name?.let { " · $it" } ?: ""),
         content = {
@@ -355,8 +380,12 @@ fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, 
                 Hint(if (calcMode) "Избери инструмента, посоката, входа и стопа — казвам колко лота по „Моите правила“ и лимитите на сметката. Нищо не се записва, докато не натиснеш „Влязох“."
                     else "За сделка, която си отворил сам. Следя я като останалите: в сметката и лимитите, със стоп и цели, с известия и в историята.")
                 FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (i in Instruments.ALL) FilterChip(pair == i.key, { pair = i.key }, label = { Text(i.name, fontSize = 12.sp) })
+                    for (i in Instruments.CORE) FilterChip(pair == i.key, { pair = i.key }, label = { Text(i.name, fontSize = 12.sp) })
+                    // Кръстосаните двойки и среброто — скрити, докато не ги поискаш (избраната остава видима).
+                    for (i in OTHERS) if (more || pair == i.key) FilterChip(pair == i.key, { pair = i.key }, label = { Text(i.name, fontSize = 12.sp) })
+                    AssistChip({ more = !more }, label = { Text(if (more) "▴ По-малко" else "▾ Още ${OTHERS.size}: EUR/CHF, GBP/JPY, сребро…", fontSize = 12.sp) })
                 }
+                if (inst?.core == false) Hint("${inst.name} е без сигнали — само за твои сделки и за лота. Цената ${if (inst.metal) "му" else "ѝ"} се тегли 24 часа след избора (и докато сделката е отворена).", Muted)
                 if (pair.isEmpty()) Hint("Избери инструмента.", Info)
                 else {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -370,9 +399,9 @@ fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, 
                         NumberField(if (calcMode) "Вход" else "Цена на входа", entry, Modifier.weight(1f)) { entry = it }
                         NumberField("Стоп", stop, Modifier.weight(1f)) { stop = it }
                     }
-                    Hint(if (calcMode) quote?.let { "Сега ${px(it.price, pair)} (${MarketTime.label(it.time, state.now)}) — за пазарна поръчка остави текущата цена, за Limit или Stop поръчка въведи нейната." }
-                            ?: "Няма текуща цена — въведи входа от брокера."
-                        else quote?.let { "Сега ${px(it.price, pair)} (${MarketTime.label(it.time, state.now)}) — входът е цената при брокера." } ?: "Няма текуща цена — въведи цената от брокера.")
+                    if (quote != null) Hint(if (calcMode) "Сега ${px(quote.price, pair)} (${MarketTime.label(quote.time, state.now)}) — за пазарна поръчка остави текущата цена, за Limit или Stop поръчка въведи нейната."
+                        else "Сега ${px(quote.price, pair)} (${MarketTime.label(quote.time, state.now)}) — входът е цената при брокера.")
+                    else Hint(noQuote(state, name ?: pair, calcMode), Info)
                     when {
                         wrongStop -> Hint("Стопът е от грешната страна на входа.", Warn)
                         stopValue == null && calcMode -> Hint("Въведи стопа — от него зависи лотът: по-далечен стоп — по-малко лотове за същия риск.", Info)

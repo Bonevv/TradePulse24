@@ -557,6 +557,32 @@ class ScreensTest {
             compose.onAllNodesWithText("от сметката", substring = true)[0].performScrollTo()
         }
     }
+    /** Версия 6.5: всички валутни двойки — EUR/CHF и кръстосаните, среброто. */
+    private fun chfQuotes() {
+        val f = app.files
+        val now = nowSeconds()
+        f.store.saveState(f.store.state().let { it.copy(quotes = it.quotes + mapOf(
+            "EURCHF" to bg.tradepulse24.engine.Quote(0.9400, now - 300, "tiingo"), "USDCHF" to bg.tradepulse24.engine.Quote(0.8050, now - 300, "tiingo"))) })
+    }
+    private fun morePairs(button: String) {
+        compose.onAllNodesWithText(button)[0].performScrollTo().performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("Още 22", substring = true)[0].performScrollTo().performClick(); compose.waitForIdle()
+        chip("EUR/CHF")
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMorePairs() = shoot("phone-66-more-pairs", Tab.SIGNALS, "EUR/CHF е без сигнали") {
+        morePairs("＋ Добави сделка")
+        chip("Купих")
+        compose.onAllNodesWithText("По-малко", substring = true)[0].performScrollTo()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCalcEurChf() = settings { it.copy(newsGuardMinutes = 0) }.let {
+        chfQuotes()
+        shoot("phone-67-calc-eurchf", Tab.SIGNALS, "Продай 0,") {
+            morePairs("🧮 Колко лота?")
+            chip("Продавам")
+            type("Стоп", "0.9425")
+            compose.onAllNodesWithText("Цел 1 (по желание)", substring = true)[0].performScrollTo()
+        }
+    }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletStrategies() = shoot("tablet-6-strategies", Tab.STRATEGIES, "Препоръката, от най-вероятната")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletAccounts() = shoot("tablet-5-accounts", Tab.ACCOUNTS, "Моите правила")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали") { scrollTo("h-active") }

@@ -101,7 +101,7 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(pair.isEmpty(), { pair = "" }, label = { Text("Всички") })
-                    for (i in Instruments.ALL) FilterChip(pair == i.key, { pair = if (pair == i.key) "" else i.key }, label = { Text(i.name) })
+                    for (i in Instruments.CORE) FilterChip(pair == i.key, { pair = if (pair == i.key) "" else i.key }, label = { Text(i.name) })
                 }
                 Hint("Показани: ${shown.size}" + if (onlyApproved) " · от най-вероятно печелившата" else "")
             }

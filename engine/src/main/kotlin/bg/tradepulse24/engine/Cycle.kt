@@ -115,8 +115,12 @@ class Cycle(
         val quiet = settings.quiet(now)
         val selection = settings.selection(catalog)
         val items = catalog.items(selection)
-        // Цените — и за инструментите на отворените ми сделки (стратегията може вече да не е избрана, а сделката се следи).
-        val pairs = items.values.flatten().toSet() + files.trades().open.map { it.pair }
+        // Цените — и за инструментите на отворените ми сделки (стратегията може вече да не е избрана, а сделката се следи),
+        // за избраните наскоро в „🧮 Колко лота?“ / „＋ Добави сделка“ и за курсовете, с които печалбата им се превръща във валутата на сметките.
+        val openAtStart = files.trades().open
+        val wanted = items.values.flatten().toSet() + openAtStart.map { it.pair } + settings.watched(now)
+        val currencies = (files.accounts().active.map { it.currency } + openAtStart.map { it.currency }).toSet().ifEmpty { setOf("USD") }
+        val pairs = wanted + wanted.flatMap { Risk.needs(it, currencies) }
 
         fun announce(a: Announcement) {
             if (state.announced.containsKey(a.key)) return
@@ -177,7 +181,7 @@ class Cycle(
 
         // Колко мести новината всеки инструмент — от свещите и календара в телефона (веднъж на час): за напомнянията и картите.
         if (now - state.movesAt >= 3600 || state.moves.isEmpty())
-            state = state.copy(moves = Chance.newsMoves(files.calendar().events, now) { pair -> files.store.bars(pair, Bars.M15) }, movesAt = now)
+            state = state.copy(moves = Chance.newsMoves(files.calendar().events, now) { pair -> if (files.store.has(pair, Bars.M15)) files.store.bars(pair, Bars.M15) else emptyList() }, movesAt = now)
         val quotesNow = files.store.state().quotes
         /** Редът „колко мести новината“ за моите сделки на инструмента — срещу най-близкия им стоп. */
         fun moveLine(e: CalendarEvent, g: MyNews.Group): String? =

@@ -610,7 +610,7 @@ object Prop {
     fun margin(pair: String, lots: Double, price: Double, leverage: Double, account: String, quote: (String) -> Double?): Double? {
         val inst = Instruments.get(pair) ?: return null
         if (leverage <= 0) return null
-        val conv = Risk.rate(inst.quote, account) { p -> if (p == pair) price else quote(p) } ?: return null
+        val conv = Risk.conv(inst, account, price, quote) ?: return null
         return lots * inst.contract * price * conv / leverage
     }
 
@@ -654,7 +654,7 @@ object Prop {
             val q = pair.takeLast(3)
             // Покупка губи, ако базовата валута поевтинее или котираната поскъпне; продажба — обратното.
             val worst = listOf(b to ((if (dir > 0) ex[b]?.ifFalls else ex[b]?.ifRises) ?: 0.0), q to ((if (dir > 0) ex[q]?.ifRises else ex[q]?.ifFalls) ?: 0.0)).maxBy { it.second }
-            cap(base * my.currencyPct / 100 - worst.second, "риска в ${if (worst.first == "XAU") "златото" else worst.first} (до ${pct(my.currencyPct)})")
+            cap(base * my.currencyPct / 100 - worst.second, "риска в ${Instruments.asset(worst.first)} (до ${pct(my.currencyPct)})")
         }
         if (st.noStop > 0) warn("Има отворени сделки без стоп — лотът е сметнат без тях, а рискът им е неизвестен.")
         if (stop == null) {
@@ -700,17 +700,19 @@ object Prop {
         if (st.reachedTarget && st.days >= st.minDays && !a.funded) info("Целта е постигната — не е нужно да рискуваш повече в тази фаза.")
         else if (st.reachedTarget && st.days < st.minDays) info("Целта е постигната; остават ${st.minDays - st.days} търговски дни — малка сделка стига за ден.")
 
-        // Ливъридж / маржин
-        val lev = if (pair == "XAUUSD") r?.metalLeverage ?: 0.0 else r?.fxLeverage ?: 0.0
+        // Ливъридж / маржин (златото и среброто — по ливъриджа за метали)
+        fun metal(p: String) = Instruments.get(p)?.metal == true
+        val metalName = Instruments.get(pair)?.takeIf { it.metal }?.let { Instruments.asset(it.base) }
+        val lev = if (metal(pair)) r?.metalLeverage ?: 0.0 else r?.fxLeverage ?: 0.0
         if (sizing != null && !sizing.tooSmall && lev > 0 && st.equity != null && book != null) {
             val need = margin(pair, sizing.lots, entry, lev, cur, price)
             val used = book.open.filter { it.account == a.id && it.paper == a.paper }.sumOf { t ->
-                val l = if (t.pair == "XAUUSD") r?.metalLeverage ?: 0.0 else r?.fxLeverage ?: 0.0
+                val l = if (metal(t.pair)) r?.metalLeverage ?: 0.0 else r?.fxLeverage ?: 0.0
                 margin(t.pair, t.lots, price(t.pair) ?: t.entry, l, cur, price) ?: 0.0
             }
             if (need != null && need + used > st.equity * 0.9)
-                warn("Маржин: ${money(need, cur)} за тази сделка + ${money(used, cur)} заети при ливъридж 1:${Speech.r(lev)}${if (pair == "XAUUSD") " за златото" else ""} — близо до equity ${money(st.equity, cur)}. Платформата може да откаже лота.")
-        } else if (pair == "XAUUSD" && r != null && r.metalLeverage <= 0.0 && a.prop) info("Ливъриджът за златото при ${r.firmName} не е известен — провери маржина в платформата.")
+                warn("Маржин: ${money(need, cur)} за тази сделка + ${money(used, cur)} заети при ливъридж 1:${Speech.r(lev)}${metalName?.let { " за $it" } ?: ""} — близо до equity ${money(st.equity, cur)}. Платформата може да откаже лота.")
+        } else if (metalName != null && r != null && r.metalLeverage <= 0.0 && a.prop) info("Ливъриджът за $metalName при ${r.firmName} не е известен — провери маржина в платформата.")
 
         // Еднакви сделки в няколко сметки
         val ftmo = together.filter { it.rules?.firm == PropFirms.FTMO }
@@ -833,7 +835,7 @@ object Prop {
         val upWorse = e.ifRises >= e.ifFalls
         val loss = if (upWorse) e.ifRises else e.ifFalls
         val p = if (upWorse) e.risesPct else e.fallsPct
-        val name = if (e.currency == "XAU") "златото" else e.currency
+        val name = Instruments.asset(e.currency)
         return "Ако $name ${if (upWorse) "поскъпне" else "поевтинее"}: −${p?.let { pct(it) } ?: money(loss, cur)}" + (if (p != null) " (${money(-loss, cur)})" else "") + " · ${e.trades} сд."
     }
 

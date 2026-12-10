@@ -68,7 +68,7 @@ internal fun StatusSection(state: UiState) {
                 if (block != null && block.until > now) "на пауза до ${MarketTime.label(block.until, now)}" + (block.reason.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "") else "работи")
         }
         HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
-        for (i in Instruments.ALL) {
+        for (i in Instruments.ALL.filter { it.core || it.key in state.prices.quotes }) {
             val q = state.prices.quotes[i.key]
             val fresh = q != null && now - q.time < 3 * 3600
             Line(i.name, q?.let { "${px(it.price, i.key)} · ${MarketTime.label(it.time, now)}" + (it.source.takeIf { x -> x.isNotBlank() }?.let { x -> " · ${PriceSources.NAMES[x] ?: x}" } ?: "") } ?: "няма цена",

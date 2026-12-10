@@ -75,7 +75,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                     Panel { PriceSourcesSection(state, vm) }
                     SectionTitle("Наличност на данните")
                     Panel {
-                        for (i in Instruments.ALL) Line(i.name, state.coverage[i.key]?.let { MarketTime.label(it + 900, state.now) } ?: "—")
+                        for (i in Instruments.ALL.filter { it.core || it.key in state.coverage }) Line(i.name, state.coverage[i.key]?.let { MarketTime.label(it + 900, state.now) } ?: "—")
                         Hint("Последна 15-минутна свещ. Вградената история стига до края на октомври 2026; новото се дърпа с твоя ключ.")
                         HorizontalDivider(Modifier.padding(vertical = 8.dp))
                         Line("Версия", "${state.versionName} (${state.versionCode})")

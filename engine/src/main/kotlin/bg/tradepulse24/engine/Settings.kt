@@ -98,7 +98,18 @@ data class Settings(
     val speakProp: Boolean = true,
     /** Хранилище в GitHub за обновления ("собственик/име"); празно = това, от което е компилирано. */
     val updateRepo: String = "",
+    /**
+     * Инструменти извън избраните стратегии, избрани наскоро в „🧮 Колко лота?“ или „＋ Добави сделка“ (двойка → кога):
+     * цената им се тегли 24 часа, за да има вход и лот. Отворените сделки се следят и без това.
+     */
+    val watch: Map<String, Long> = emptyMap(),
 ) {
+    /** Двойките, чиято цена се тегли заради „🧮 Колко лота?“ / „＋ Добави сделка“. */
+    fun watched(now: Long): Set<String> = watch.filterValues { it >= now - WATCH_SECONDS }.keys.filter { Instruments.get(it) != null }.toSet()
+
+    /** Отбелязва двойката като нужна сега; старите се махат. */
+    fun watching(pair: String, now: Long): Settings = copy(watch = watch.filterValues { it >= now - WATCH_SECONDS } + (pair to now))
+
     fun speaks(e: SignalEvent): Boolean = voiceOn && speakSignals && when (e) {
         is SignalEvent.New -> speakNew
         is SignalEvent.Filled -> speakFills
@@ -139,6 +150,8 @@ data class Settings(
     fun feedKinds(): Map<String, String> = feeds.associate { it.id to it.kind }
 
     companion object {
+        /** Колко дълго се тегли цената на двойка, избрана в „🧮 Колко лота?“ / „＋ Добави сделка“. */
+        const val WATCH_SECONDS = 24 * 3600L
         fun load(file: File): Settings = runCatching { JSON.decodeFromString(serializer(), file.readText()) }.getOrDefault(Settings())
             .let { s -> s.copy(feeds = Feeds.merge(s.feeds), aiOrder = AiClient.normalize(s.aiOrder), resultOrder = Results.normalize(s.resultOrder), priceOrder = PriceSources.normalize(s.priceOrder)) }
         fun save(file: File, settings: Settings) = writeAtomic(file, JSON.encodeToString(serializer(), settings))

@@ -192,7 +192,7 @@ object MyTrades {
     fun pnl(t: MyTrade, price: Double, quote: (String) -> Double?): Pnl {
         val inst = Instruments.get(t.pair) ?: return Pnl(0.0, null, null, t.currency)
         val move = (price - t.entry) * t.dir
-        val conv = Risk.rate(inst.quote, t.currency) { p -> if (p == t.pair) price else quote(p) }
+        val conv = Risk.conv(inst, t.currency, price, quote)
         return Pnl(move / inst.pip, conv?.let { move * inst.contract * t.lots * it }, t.risk?.let { move / it }, t.currency)
     }
 

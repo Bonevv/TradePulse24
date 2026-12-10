@@ -42,6 +42,27 @@ object Risk {
     }
 
     /**
+     * 1 единица от валутата на печалбата на инструмента във валутата на сметката; own — цената на самия инструмент (входът или сегашната).
+     * При кръстосана двойка без курс за котировката — през първата валута и цената на двойката: EUR/CHF → CHF = EUR/USD ÷ EUR/CHF.
+     */
+    fun conv(inst: Instrument, account: String, own: Double, price: (String) -> Double?): Double? {
+        val px = { p: String -> if (p == inst.key) own else price(p) }
+        return rate(inst.quote, account, px) ?: inst.base.takeIf { !inst.metal && own > 0 }?.let { b -> rate(b, account, px)?.div(own) }
+    }
+
+    /** Двойката с USD, от която е курсът на валутата (EUR → EURUSD, JPY → USDJPY); null — USD или непозната. */
+    fun usdPair(c: String): String? = when (c) { "EUR", "GBP", "AUD", "NZD" -> c + "USD"; "JPY", "CHF", "CAD" -> "USD$c"; else -> null }
+
+    /**
+     * Цените, нужни, за да се превърне печалбата по pair във валутата на сметките (без самата двойка): за EUR/CHF и сметка в USD — USD/CHF;
+     * за сметка в EUR — и EUR/USD. Теглят се с цените на двойката, иначе лотът и печалбата остават „без курс“.
+     */
+    fun needs(pair: String, accounts: Collection<String>): Set<String> {
+        val inst = Instruments.get(pair) ?: return emptySet()
+        return accounts.filter { it != inst.quote }.flatMap { listOfNotNull(usdPair(inst.quote), usdPair(it)) }.toSet() - pair
+    }
+
+    /**
      * Лот при сметка balance, риск riskPct %, вход entry и стоп stop. Минималната стъпка е 0,01 лота.
      * Без спред и комисиона — реалният риск е малко по-голям.
      */
@@ -49,7 +70,7 @@ object Risk {
         val inst = Instruments.get(pair) ?: return null
         val distance = abs(entry - stop)
         if (balance <= 0 || riskPct <= 0 || distance <= 0) return null
-        val conv = rate(inst.quote, account, { p -> if (p == pair) entry else price(p) }) ?: return null
+        val conv = conv(inst, account, entry, price) ?: return null
         val pipValue = inst.pip * inst.contract * conv
         val stopPips = distance / inst.pip
         val riskMoney = balance * riskPct / 100

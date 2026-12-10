@@ -41,6 +41,9 @@ class PriceStore(private val root: File, private val seed: (String) -> String? =
 
     fun bars(pair: String, tf: String): List<Bar> = Bars.fromJson(text(pair, tf))
 
+    /** Има ли вече свещи за инструмента (без да се създава празен файл) — за кръстосаните двойки, теглени само при нужда. */
+    fun has(pair: String, tf: String): Boolean = file(pair, tf).exists() || Instruments.get(pair)?.core == true
+
     fun save(pair: String, tf: String, bars: List<Bar>) {
         val digits = Instruments.get(pair)?.digits ?: 5
         writeAtomic(file(pair, tf), Bars.toJson(bars, digits))
@@ -50,7 +53,7 @@ class PriceStore(private val root: File, private val seed: (String) -> String? =
     fun saveState(state: PriceState) = writeAtomic(stateFile, JSON.encodeToString(PriceState.serializer(), state))
 
     /** Последното време на свещ за всеки инструмент и графика — за екрана „Данни“. */
-    fun coverage(): Map<String, Map<String, Long?>> = Instruments.KEYS.associateWith { pair ->
+    fun coverage(): Map<String, Map<String, Long?>> = Instruments.KEYS.filter { has(it, Bars.M15) }.associateWith { pair ->
         Bars.TIMEFRAMES.associateWith { tf -> bars(pair, tf).lastOrNull()?.time }
     }
 }

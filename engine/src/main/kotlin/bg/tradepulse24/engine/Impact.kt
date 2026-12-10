@@ -33,12 +33,12 @@ object Impact {
 
     fun sign(pair: String, currency: String): Int {
         val inst = Instruments.get(pair) ?: return 0
-        if (inst.key == "XAUUSD") return if (currency == "USD") -1 else 0
+        if (inst.metal) return if (currency == "USD") -1 else 0
         return when (currency) { inst.key.take(3) -> 1; inst.key.takeLast(3) -> -1; else -> 0 }
     }
 
-    /** Засегнатите инструменти за валутата (за USD — всички осем, включително златото). */
-    fun moves(currency: String): List<Move> = Instruments.ALL.mapNotNull { inst ->
+    /** Засегнатите инструменти за валутата — от осемте със сигнали (за USD — всички осем, включително златото). Кръстосаните — само при моя сделка (MyNews). */
+    fun moves(currency: String): List<Move> = Instruments.CORE.mapNotNull { inst ->
         val s = sign(inst.key, currency)
         if (s == 0) null else Move(inst.key, inst.name, s)
     }

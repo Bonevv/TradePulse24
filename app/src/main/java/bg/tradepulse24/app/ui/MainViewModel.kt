@@ -21,6 +21,7 @@ import bg.tradepulse24.engine.HeadlineState
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.PriceState
 import bg.tradepulse24.engine.Settings
+import bg.tradepulse24.engine.Risk
 import bg.tradepulse24.engine.Signal
 import bg.tradepulse24.engine.SignalRun
 import bg.tradepulse24.engine.Speech
@@ -127,7 +128,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 paidToday = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).paidToday(nowSeconds()) }.getOrDefault(0),
                 aiState = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).state() }.getOrDefault(AiState()),
                 selection = settings.selection(app.catalog),
-                coverage = Instruments.KEYS.associateWith { runCatching { files.store.bars(it, Bars.M15).lastOrNull()?.get(0)?.toLong() }.getOrNull() },
+                // Осемте и вече теглените кръстосани — без да се създават празни файлове за останалите.
+                coverage = Instruments.KEYS.filter { files.store.has(it, Bars.M15) }.associateWith { runCatching { files.store.bars(it, Bars.M15).lastOrNull()?.get(0)?.toLong() }.getOrNull() },
                 chat = files.chat(),
                 updateState = files.update(),
                 update = Updater.available(app, files.update()),
@@ -164,6 +166,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _state.update { it.copy(refreshing = false) }
                 load()
+                // Избран е нов инструмент, докато вървеше обновяване — тегли и него.
+                if (again) { again = false; refresh(force = true, quiet = true) }
             }
         }
     }
@@ -506,6 +510,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** При сигнала: само изречението или и подробностите. */
     fun showDetails(on: Boolean) = updateSettings { it.copy(showDetails = on) }
+
+    /**
+     * Инструмент, избран в „🧮 Колко лота?“ или „＋ Добави сделка“: цената му и курсът за превръщане в сметките се теглят 24 часа.
+     * Ако сега липсват (или са на повече от 30 мин) и има ключ за цени — обновява веднага, тихо, за да има вход и лот.
+     */
+    fun watchPair(pair: String) {
+        if (Instruments.get(pair) == null) return
+        val s = _state.value
+        val currencies = s.accounts.active.map { it.currency }.toSet().ifEmpty { setOf("USD") }
+        val now = nowSeconds()
+        // Осемте основни се теглят винаги — следи се само ако нещо от нужното е извън тях.
+        val needed = setOf(pair) + Risk.needs(pair, currencies)
+        if (needed.all { Instruments.get(it)?.core == true }) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { Settings.save(app.files.settings, app.files.settings().watching(pair, now)) }
+            fun stale(p: String) = s.prices.quotes[p]?.let { now - it.time > 1800 } ?: true
+            // Веднъж на 5 минути за двойка — ако източникът я няма, не се тегли отново при всяко избиране.
+            val tried = forced[pair]?.let { now - it < 300 } == true
+            if (needed.any(::stale) && s.keyset().hasPrices && !tried) {
+                forced[pair] = now
+                if (_state.value.refreshing) again = true else refresh(force = true, quiet = true)
+            } else load()
+        }
+    }
+
+    /** Кога за последно е теглено веднага заради избран инструмент; и дали да се тегли пак след текущото обновяване. */
+    private val forced = HashMap<String, Long>()
+    @Volatile private var again = false
 
     /** Графиката на сигнала, по който е сделката (ако сигналът още е в списъка). */
     fun chartFor(t: MyTrade) {
