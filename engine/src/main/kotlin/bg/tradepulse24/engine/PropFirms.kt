@@ -110,6 +110,9 @@ data class PropRules(
     /** Ливъридж като число (0 = неизвестен) — за проверка на маржина. */
     val fxLeverage: Double = 0.0,
     val metalLeverage: Double = 0.0,
+    /** За индексите и петрола (0 = неизвестен — в прочетените страници не е посочен). */
+    val indexLeverage: Double = 0.0,
+    val oilLeverage: Double = 0.0,
     val platforms: String = "",
     val scaling: Scaling = Scaling(),
     val sizes: List<SizeRule> = emptyList(),
@@ -202,7 +205,7 @@ object PropFirms {
             weekend = "allowed",
             payoutOptions = listOf(PayoutOption("biweekly", "На 14 дни", 80.0, 14, 14, "funded", note = "Първото — 14 дни след финансирането, после на 14 дни. Цикълът се нулира при скалиране. Всички сделки затворени. Нужни са 3 печеливши дни.")),
             minPayout = 150.0, refund = "Стъпка 1: 10% в Hub кредити; стъпка 2: 20% в Hub кредити; 70% от таксата се връщат с първото теглене (след 14 дни и печалба от поне 150 $).",
-            inactivityDays = 30, fundedInactivityDays = 60, leverage = "1:100 валути, 1:25 метали и индекси", fxLeverage = 100.0, metalLeverage = 25.0, platforms = "MT5, cTrader (+10 $)",
+            inactivityDays = 30, fundedInactivityDays = 60, leverage = "1:100 валути, 1:25 метали и индекси", fxLeverage = 100.0, metalLeverage = 25.0, indexLeverage = 25.0, platforms = "MT5, cTrader (+10 $)",
             scaling = Scaling("milestone", profitPct = 10.0, profitDays = 3, cap = 500_000.0,
                 levels = listOf(2500.0, 3500.0, 5000.0, 7500.0, 10_000.0, 12_500.0, 15_000.0, 20_000.0, 25_000.0, 30_000.0, 40_000.0, 50_000.0, 60_000.0, 70_000.0, 80_000.0, 100_000.0, 125_000.0, 150_000.0, 175_000.0, 200_000.0, 250_000.0, 300_000.0, 350_000.0, 400_000.0, 450_000.0, 500_000.0),
                 levelSplits = listOf(80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 85.0, 85.0, 90.0, 90.0, 100.0, 100.0, 100.0, 100.0),

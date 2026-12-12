@@ -286,9 +286,9 @@ class V6Test {
         assertEquals(1.5, MyTrades.totalR(half, 1.1100)!!, 1e-9)
         assertEquals("При стоп −50\u00A0$ · без фиксирана цел · печелившите при стратегията средно +75\u00A0$", Payoff.trade(mine(tp1 = null), 0.5, st, none))
         assertEquals("При стоп −5\u00A0$ · при двете цели +10\u00A0$", Payoff.trade(mine(tp2 = 1.1100, lots = 0.01), 0.5, st, none))
-        assertEquals(50.0, Payoff.perR("EURUSD", 1.1000, 1.0950, 0.1, "USD", none)!!, 1e-6)
-        assertEquals(50.0 / 1.1, Payoff.perR("EURUSD", 1.1000, 1.0950, 0.1, "EUR", none)!!, 1e-6) // курсът е самият инструмент
-        assertNull(Payoff.perR("EURUSD", 1.1000, 1.0950, 0.1, "GBP", none)) // няма курс GBP/USD
+        assertEquals(50.0, Payoff.perR("EURUSD", 1.1000, 1.0950, 0.1, "USD", quote = none)!!, 1e-6)
+        assertEquals(50.0 / 1.1, Payoff.perR("EURUSD", 1.1000, 1.0950, 0.1, "EUR", quote = none)!!, 1e-6) // курсът е самият инструмент
+        assertNull(Payoff.perR("EURUSD", 1.1000, 1.0950, 0.1, "GBP", quote = none)) // няма курс GBP/USD
         // Лот на ръка: perR вместо Sizing — същият ред.
         val e = PairEval("EURUSD", trades = 100, avgR = 0.2, winRate = 40.0, profitFactor = 1.5)
         assertEquals(Payoff.line("EURUSD", 1, 1.1000, 1.0950, 1.1100, null, 0.5, Sizing(0.1, 10_000.0, 50.0, 50.0, 50.0, 10.0, "USD", false), e, null),

@@ -53,7 +53,7 @@ object Chance {
         else -> "~${(p * 10).roundToInt()} от 10"
     }
 
-    /** „20 п.“, „3,5 п.“ — разстояние в пипсове. */
+    /** „20 п.“, „3,5 п.“ — разстояние в пипсове (при индексите — в пунктове). */
     fun pips(v: Double, pair: String): String {
         val pip = Instruments.get(pair)?.pip ?: 1e-4
         val n = v / pip
@@ -90,7 +90,7 @@ object Chance {
 
     /** За един инструмент и валута; bars — свещите M15 (от най-старата). null — валутата не засяга инструмента или няма свещи. */
     fun newsMove(pair: String, currency: String, events: List<CalendarEvent>, bars: List<Bar>, now: Long): NewsMove? {
-        if (Impact.sign(pair, currency) == 0 || bars.size < 2) return null
+        if (!Impact.touches(pair, currency) || bars.size < 2) return null
         val byTime = bars.associateBy { it.time }
         fun span(a: Bar, b: Bar) = maxOf(a[2], b[2]) - minOf(a[3], b[3])
         fun window(start: Long): Double? {

@@ -29,7 +29,7 @@ class PriceUpdater(
     }
 
     fun update(now: Long, force: Boolean = false, pairs: Collection<String> = Instruments.KEYS): UpdateReport {
-        val list = Instruments.ALL.filter { it.key in pairs }
+        val all = Instruments.ALL.filter { it.key in pairs }
         var state = store.state()
         if (!force && !due(now, state.attempt)) return UpdateReport(false, 0, 0, state.errors, state.source)
         val keys = this.keys.mapValues { it.value.trim() }
@@ -38,8 +38,10 @@ class PriceUpdater(
         if (sources.isEmpty()) {
             val errors = listOf("Липсва ключ за цени. Въведи ключ за Tiingo, Twelve Data или OANDA в Настройки.")
             store.saveState(state.copy(attempt = now, errors = errors))
-            return UpdateReport(true, 0, list.size, errors, "")
+            return UpdateReport(true, 0, all.size, errors, "")
         }
+        // Само инструментите, за които има източник (индекс без ключ за OANDA не се брои като неуспех).
+        val list = all.filter { inst -> sources.any { PriceSources.supports(it, inst) } }
         val quotes = state.quotes.toMutableMap()
         val d1 = state.d1Updated.toMutableMap()
         val errors = ArrayList<String>()
@@ -57,7 +59,10 @@ class PriceUpdater(
             val oldM15 = store.bars(pair, Bars.M15)
             val lastT = oldM15.lastOrNull()?.time
             var done = false
-            for (source in sources) {
+            // Индексите и петролът — само от OANDA (PriceSources.supports); без такъв ключ се пропускат без грешка.
+            val able = sources.filter { PriceSources.supports(it, instrument) }
+            if (able.isEmpty()) continue
+            for (source in able) {
                 if (source in refused || (blocked[source]?.until ?: 0) > now) continue
                 try {
                     val fetched = when (source) {
@@ -91,7 +96,7 @@ class PriceUpdater(
             }
             try {
                 val oldDays = store.bars(pair, Bars.D1)
-                if (keys["twelve"].orEmpty().isNotEmpty() && "twelve" !in refused && (blocked["twelve"]?.until ?: 0) <= now) {
+                if (keys["twelve"].orEmpty().isNotEmpty() && PriceSources.supports(PriceSources.TWELVE, instrument) && "twelve" !in refused && (blocked["twelve"]?.until ?: 0) <= now) {
                     if (now - (d1[pair] ?: 0) >= 3 * 3600) {
                         twelvePause()
                         val days = TwelveData(http, keys["twelve"]!!).series(instrument, "1day", fetchSize(oldDays.lastOrNull()?.time, now, 86400, 15), now)

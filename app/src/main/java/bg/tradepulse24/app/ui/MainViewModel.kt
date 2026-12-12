@@ -19,6 +19,9 @@ import bg.tradepulse24.engine.Cycle
 import bg.tradepulse24.engine.CycleState
 import bg.tradepulse24.engine.HeadlineState
 import bg.tradepulse24.engine.Instruments
+import bg.tradepulse24.engine.Levels
+import bg.tradepulse24.engine.ContractSpec
+import bg.tradepulse24.engine.PriceSources
 import bg.tradepulse24.engine.PriceState
 import bg.tradepulse24.engine.Settings
 import bg.tradepulse24.engine.Risk
@@ -387,14 +390,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * „Влязох“ в една или няколко сметки (всяка със свой лот). Сделката в сметка „на хартия“ е хартиена.
-     * Без сметка: валутата е на основната сметка (или USD). follow — „Следвай стратегията“.
+     * Без сметка: валутата е на основната сметка (или USD). levels — как се следят стопът и целите.
      */
-    fun enterTrades(signal: Signal, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, note: String, follow: Boolean) {
+    fun enterTrades(signal: Signal, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, note: String, levels: Levels) {
         val now = nowSeconds()
         val cur = _state.value.accounts.main?.currency ?: "USD"
         // Първото указание в картата ѝ: „Сложи при брокера стоп … и цел …“ → „✅ Направих го“ (без стоп — „Сложи стоп“).
-        val list = entries.map { e -> MyTrades.open(signal, dir, entry, e.lots, stop, tp1, tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode, follow)
-            .copy(todo = listOf(MyTrades.TODO_LEVELS)) }
+        val list = entries.map { e -> MyTrades.open(signal, dir, entry, e.lots, stop, tp1, tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode,
+            levels.follow, levels.stopFollow).copy(todo = listOf(MyTrades.TODO_LEVELS)) }
         val done = when {
             list.all { it.paper } -> "Записано на хартия — следя я като истинска, но не влиза в истинските сметки."
             list.size > 1 -> "Записано в ${list.size} сметки. Следващата стъпка е в „Моите“."
@@ -406,15 +409,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * „＋ Добави сделка“ — сделка без сигнал (отворена сам), в избраните сметки; следи се по моите стоп и цели.
      * openedAt — кога си влязъл при брокера; проверката на нивата започва от следващите 15 минути.
+     * spec — договорът при брокера за индекс или петрол (записва се със сделката и се помни за следващия път).
      */
-    fun addManualTrade(pair: String, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, openedAt: Long, note: String) {
+    fun addManualTrade(pair: String, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, openedAt: Long, note: String,
+                       spec: ContractSpec? = null) {
         val now = nowSeconds()
         val cur = _state.value.accounts.main?.currency ?: "USD"
         val group = MyTrades.manualGroup(pair, now)
-        val list = entries.map { e -> MyTrades.manual(group, pair, dir, entry, e.lots, stop, tp1, tp2, openedAt, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode)
+        val list = entries.map { e -> MyTrades.manual(group, pair, dir, entry, e.lots, stop, tp1, tp2, openedAt, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode, spec)
             .copy(todo = listOf(MyTrades.TODO_LEVELS)) }
+        val cfd = Instruments.get(pair)?.cfd == true
+        if (cfd && spec != null && spec.valid) rememberContract(pair, spec)
         val watch = when {
             stop == null -> " Без стоп: сложи го при брокера и тук („Стоп и цели“)."
+            cfd -> " Не я затварям сам (цената при брокера е различна) — напомням при стопа и целите."
             _state.value.settings.autoClose -> " Следя стопа и целите от следващите 15 минути."
             else -> " Напомням при стопа и целите."
         }
@@ -438,8 +446,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun editTrade(id: String, stop: Double?, tp1: Double?, tp2: Double?, lots: Double, follow: Boolean) =
-        trade(id, if (follow) "Следвам стратегията: стопът и целите са нейните." else "Сделката е обновена.") { MyTrades.edit(it, stop, tp1, tp2, lots, follow, nowSeconds()) }
+    /** spec — договорът при брокера за индекс или петрол (сделка, записана без него, получава пари оттук нататък). */
+    fun editTrade(id: String, stop: Double?, tp1: Double?, tp2: Double?, lots: Double, levels: Levels, spec: ContractSpec? = null) {
+        if (spec != null) _state.value.trades.open.firstOrNull { it.id == id }?.takeIf { MyTrades.cfd(it) }?.let { rememberContract(it.pair, spec) }
+        trade(id, when (levels) {
+            Levels.STRATEGY -> "Следвам стратегията: стопът и целите са нейните."
+            Levels.MIXED -> "Стопът следва стратегията (само към по-малък риск), целите са твоите."
+            Levels.MINE -> "Сделката е обновена."
+        }) { t ->
+            MyTrades.edit(t, stop, tp1, tp2, lots, levels.follow, nowSeconds(), levels.stopFollow).let { if (spec != null && MyTrades.cfd(it)) it.copy(spec = spec) else it }
+        }
+    }
 
     /** Затворената от приложението сделка всъщност е отворена при брокера. */
     fun reopenTrade(id: String) = trades("Върнах я отворена. Сама няма да я затварям, докато не смениш стопа или целите.") { book ->
@@ -467,7 +484,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * (по своя стоп; списъците са в един и същ ред на сметките).
      * Чака цената: стигне ли входа — става сделка в „Моите“; отмени ли я стратегията или изтече — казвам да я изтриеш.
      */
-    fun placeOrders(signal: Signal, legs: List<Pair<OrderLeg, List<Entered>>>, note: String, follow: Boolean) {
+    fun placeOrders(signal: Signal, legs: List<Pair<OrderLeg, List<Entered>>>, note: String, levels: Levels) {
         if (legs.isEmpty() || legs.any { it.second.isEmpty() }) return
         val now = nowSeconds()
         val cur = _state.value.accounts.main?.currency ?: "USD"
@@ -475,7 +492,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val accounts = legs.first().second.size
         val list = (0 until accounts).flatMap { i ->
             legs.mapNotNull { (l, entries) -> entries.getOrNull(i)?.let { e ->
-                MyTrades.place(signal, l.dir, l.type, l.entry, e.lots, l.stop, l.tp1, l.tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode, follow)
+                MyTrades.place(signal, l.dir, l.type, l.entry, e.lots, l.stop, l.tp1, l.tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode,
+                    levels.follow, levels.stopFollow)
             } }
         }
         val what = if (legs.size > 1) "двете поръчки" else "поръчката"
@@ -583,23 +601,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Ако сега липсват (или са на повече от 30 мин) и има ключ за цени — обновява веднага, тихо, за да има вход и лот.
      */
     fun watchPair(pair: String) {
-        if (Instruments.get(pair) == null) return
+        val inst = Instruments.get(pair) ?: return
         val s = _state.value
         val currencies = s.accounts.active.map { it.currency }.toSet().ifEmpty { setOf("USD") }
         val now = nowSeconds()
         // Осемте основни се теглят винаги — следи се само ако нещо от нужното е извън тях.
-        val needed = setOf(pair) + Risk.needs(pair, currencies)
+        val needed = setOf(pair) + Risk.needs(pair, currencies, s.settings.contract(pair))
         if (needed.all { Instruments.get(it)?.core == true }) return
+        // Индекс или петрол — цената е само от OANDA: без включен ключ за нея няма какво да се тегли веднага.
+        val able = s.settings.prices(s.keyset()).any { PriceSources.supports(it, inst) }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { Settings.save(app.files.settings, app.files.settings().watching(pair, now)) }
             fun stale(p: String) = s.prices.quotes[p]?.let { now - it.time > 1800 } ?: true
             // Веднъж на 5 минути за двойка — ако източникът я няма, не се тегли отново при всяко избиране.
             val tried = forced[pair]?.let { now - it < 300 } == true
-            if (needed.any(::stale) && s.keyset().hasPrices && !tried) {
+            if (needed.any(::stale) && s.keyset().hasPrices && able && !tried) {
                 forced[pair] = now
                 if (_state.value.refreshing) again = true else refresh(force = true, quiet = true)
             } else load()
         }
+    }
+
+    /**
+     * Договорът на индекс или петрол, въведен в „🧮 Колко лота?“ или „＋ Добави сделка“ — помни се (последният за инструмента),
+     * за да не се пише всеки път. Без презареждане на всичко — само настройките.
+     */
+    fun rememberContract(pair: String, spec: ContractSpec) {
+        if (Instruments.get(pair)?.cfd != true || !spec.valid || _state.value.settings.contracts[pair] == spec) return
+        updateSettings { it.copy(contracts = it.contracts + (pair to spec)) }
     }
 
     /** Кога за последно е теглено веднага заради избран инструмент; и дали да се тегли пак след текущото обновяване. */

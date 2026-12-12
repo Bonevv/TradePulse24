@@ -103,7 +103,15 @@ data class Settings(
      * цената им се тегли 24 часа, за да има вход и лот. Отворените сделки се следят и без това.
      */
     val watch: Map<String, Long> = emptyMap(),
+    /**
+     * Договорът при брокера за индексите и петрола (инструмент → размер и валута на печалбата), въведен последно —
+     * за да не се пише всеки път. Един за всички сметки: ако брокерите ти се различават, смени го преди сделката.
+     */
+    val contracts: Map<String, ContractSpec> = emptyMap(),
 ) {
+    /** Запомненият договор за CFD (null — двойка, метал или още не е въведен). */
+    fun contract(pair: String): ContractSpec? = contracts[pair]?.takeIf { it.valid && Instruments.get(pair)?.cfd == true }
+
     /** Двойките, чиято цена се тегли заради „🧮 Колко лота?“ / „＋ Добави сделка“. */
     fun watched(now: Long): Set<String> = watch.filterValues { it >= now - WATCH_SECONDS }.keys.filter { Instruments.get(it) != null }.toSet()
 

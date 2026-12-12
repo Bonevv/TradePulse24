@@ -132,6 +132,12 @@ object PriceSources {
     val NAMES = mapOf(TIINGO to "Tiingo", TWELVE to "Twelve Data", OANDA to "OANDA", POLYGON to "Polygon / Massive")
 
     fun normalize(order: List<String>): List<String> = (order.filter { it in ALL } + ALL).distinct()
+
+    /**
+     * Източникът дава цени за инструмента. Индексите и петролът (CFD) — само OANDA: цената ѝ е CFD като при брокерите
+     * (другите дават паричния индекс или нямат CFD в безплатния план).
+     */
+    fun supports(source: String, inst: Instrument): Boolean = !inst.cfd || source == OANDA
 }
 
 /**
@@ -141,16 +147,35 @@ object PriceSources {
 class Oanda(private val http: Http, private val key: String, private val live: Boolean = false) {
     val host: String get() = if (live) "https://api-fxtrade.oanda.com" else "https://api-fxpractice.oanda.com"
 
+    /**
+     * Индекс или петрол: имената при OANDA се пробват по ред (DE30_EUR, после DE40_EUR) — първото прието се помни.
+     * Инструмент, който сметката не дава (400/403/404), е грешка само за него — ключът не се смята за отказан.
+     */
     fun m15(instrument: Instrument, last: Long?, now: Long): Fetched {
-        var url = "$host/v3/instruments/${symbol(instrument)}/candles?granularity=M15&price=M"
-        url += if (last == null) "&count=5000" else "&from=" + enc(Instant.ofEpochSecond(last).toString()) + "&count=" + fetchSize(last, now, 900, 120)
-        val response = http.get(url, mapOf("Authorization" to "Bearer ${key.trim()}", "Accept-Datetime-Format" to "RFC3339"))
-        checkHttp("OANDA", response)
-        return parse(response.body, now)
+        val names = symbols(instrument).sortedByDescending { it == working[instrument.key] }
+        for ((i, name) in names.withIndex()) {
+            var url = "$host/v3/instruments/$name/candles?granularity=M15&price=M"
+            url += if (last == null) "&count=5000" else "&from=" + enc(Instant.ofEpochSecond(last).toString()) + "&count=" + fetchSize(last, now, 900, 120)
+            val response = http.get(url, mapOf("Authorization" to "Bearer ${key.trim()}", "Accept-Datetime-Format" to "RFC3339"))
+            if (instrument.cfd && response.code in setOf(400, 403, 404)) {
+                if (i < names.lastIndex) continue
+                throw RuntimeException("OANDA не дава ${instrument.name} за тази сметка (${names.joinToString()}: HTTP ${response.code}) — въвеждай цените от брокера")
+            }
+            checkHttp("OANDA", response)
+            if (instrument.cfd) working[instrument.key] = name
+            return parse(response.body, now)
+        }
+        throw RuntimeException("OANDA: няма име за ${instrument.name}")
     }
 
     companion object {
-        fun symbol(instrument: Instrument) = instrument.key.take(3) + "_" + instrument.key.drop(3)
+        /** Името на CFD, което OANDA прие (докато приложението работи). */
+        private val working = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+        /** Имената при OANDA за пробване: за CFD — от списъка на инструмента, иначе двойката (EUR_USD). */
+        fun symbols(instrument: Instrument): List<String> = instrument.oanda.ifEmpty { listOf(symbol(instrument)) }
+
+        fun symbol(instrument: Instrument) = instrument.oanda.firstOrNull() ?: (instrument.key.take(3) + "_" + instrument.key.drop(3))
 
         fun parse(body: String, now: Long): Fetched {
             val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: throw RuntimeException("Непонятен отговор от OANDA")

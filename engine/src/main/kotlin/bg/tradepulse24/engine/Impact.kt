@@ -31,10 +31,22 @@ object Impact {
 
     private val TALK = Regex("speaks|speech|testimony|press conference|statement|minutes|policy report|hearing|testifies|remarks|summary of opinions|monetary policy report", RegexOption.IGNORE_CASE)
 
+    /**
+     * Новините за валутата засягат инструмента: двойката — двете ѝ валути; златото, среброто и петрола — USD;
+     * индексите — валутата им (US30 — USD, GER40 — EUR, UK100 — GBP).
+     */
+    fun touches(pair: String, currency: String): Boolean = Instruments.get(pair)?.currencies?.contains(currency) == true
+
+    /**
+     * +1 — инструментът обикновено расте, когато валутата поскъпва; −1 — пада; 0 — не го засяга или посоката не е ясна.
+     * При индексите и петрола посоката не е ясна: силни данни за USD могат да вдигнат US30 (по-силна икономика) или да го свалят
+     * (по-високи лихви) — затова 0, а новината се брои само като риск (touches).
+     */
     fun sign(pair: String, currency: String): Int {
         val inst = Instruments.get(pair) ?: return 0
+        if (inst.cfd) return 0
         if (inst.metal) return if (currency == "USD") -1 else 0
-        return when (currency) { inst.key.take(3) -> 1; inst.key.takeLast(3) -> -1; else -> 0 }
+        return when (currency) { inst.base -> 1; inst.quote -> -1; else -> 0 }
     }
 
     /** Засегнатите инструменти за валутата — от осемте със сигнали (за USD — всички осем, включително златото). Кръстосаните — само при моя сделка (MyNews). */
@@ -167,7 +179,7 @@ object Impact {
 
     /** Важните (червени) новини за валутите на инструмента, най-близката първа. */
     fun relevant(pair: String, events: List<CalendarEvent>): List<CalendarEvent> =
-        events.filter { it.high && sign(pair, it.currency) != 0 }
+        events.filter { it.high && touches(pair, it.currency) }
 
     /**
      * Важна новина за валутите на инструмента до ahead мин напред (по подразбиране — minutes) или до minutes мин назад.

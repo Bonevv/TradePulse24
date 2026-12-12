@@ -565,7 +565,7 @@ class ScreensTest {
     private fun morePairs(button: String) {
         seg("Моите")
         compose.onAllNodesWithText(button)[0].performScrollTo().performClick(); compose.waitForIdle()
-        compose.onAllNodesWithText("Още 22", substring = true)[0].performScrollTo().performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("▾ Още:", substring = true)[0].performScrollTo().performClick(); compose.waitForIdle()
         chip("EUR/CHF")
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMorePairs() = shoot("phone-66-more-pairs", Tab.SIGNALS, "EUR/CHF е без сигнали") {
@@ -688,4 +688,120 @@ class ScreensTest {
             compose.onAllNodesWithText("📰 По-добри данни за USD", substring = true)[0].performScrollTo()
         }
     }
+
+    // Версия 7.1: смесен режим — стопът следва стратегията (само към по-малък риск), целите са мои.
+    /** „✅ Влязох“ по USD/CAD: „Стоп по стратегията · мои цели“ и бърза цел 2R — стопът е на стратегията (полето е заключено), целта е моя. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterMixed() = v7().let { shoot("phone-79-enter-mixed", Tab.SIGNALS, "Стопът следва стратегията, но само към по-малък риск") {
+        press("su-v1", "✅ Влязох")
+        chip("Стоп по стратегията · мои цели")
+        compose.onAllNodesWithText("2R")[0].performScrollTo().performClick(); compose.waitForIdle()
+        compose.onAllNodesWithText("Бърза цел", substring = true)[0].performScrollTo()
+    } }
+
+    /**
+     * Сделката по златото в смесен режим: моите цели 2652 и 2668, а стратегията (пробивът на Дончиан) вдигна стопа от 2633 на 2638 —
+     * в дневника вече е преместен, а „СЕГА“ казва да го преместиш и при брокера.
+     */
+    private fun mixedGold(): String {
+        val f = app.files
+        val run = f.run()!!
+        writeAtomic(f.signals, JSON.encodeToString(SignalRun.serializer(), run.copy(signals = run.signals.map { if (it.id == "s4") it.copy(stop = 2638.0) else it })))
+        // Докладът за заетостта — след 2,5 ч. (след 10 мин указанието в „СЕГА“ щеше да е за новината).
+        val cal = f.calendar()
+        writeAtomic(f.calendar, JSON.encodeToString(CalendarState.serializer(), cal.copy(events = cal.events.map { if (it.id == "e1") it.copy(time = nowSeconds() + 150 * 60L) else it })))
+        val book = f.trades()
+        val gold = book.open.first { it.pair == "XAUUSD" }
+        f.saveTrades(book.copy(open = book.open.map {
+            if (it.id == gold.id) it.copy(stopFollow = true, stop = 2638.0, modelStop = 2638.0, tp1 = 2652.0, tp2 = 2668.0, todo = listOf(bg.tradepulse24.engine.MyTrades.TODO_STOP)) else it
+        }))
+        return "m-" + gold.id
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeMixed() = mixedGold().let { key -> shoot("phone-80-trade-mixed", Tab.SIGNALS, "Стопът следва стратегията (само към по-малък риск)") {
+        seg("Моите")
+        press(key, "Още ▾")
+        compose.onAllNodesWithText("🧭 Стопът следва стратегията", substring = true)[0].performScrollTo()
+        assertTrue(compose.onAllNodesWithText("Премести стопа на 2638", substring = true).fetchSemanticsNodes().isNotEmpty())
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEditMixed() = mixedGold().let { key -> shoot("phone-81-edit-mixed", Tab.SIGNALS, "Стопът сега: 2638.") {
+        seg("Моите")
+        press(key, "Стоп и цели")
+        compose.onAllNodesWithText("Лотове (поправка)")[0].performScrollTo()
+    } }
+
+    // Версия 7.1: индексите и петролът — с договора от брокера; цената е само от OANDA, сделката не се затваря от приложението.
+    private fun us30Quote() {
+        val f = app.files
+        f.store.saveState(f.store.state().let { it.copy(quotes = it.quotes + ("US30" to bg.tradepulse24.engine.Quote(44_180.5, nowSeconds() - 300, "OANDA"))) })
+    }
+    /** „🧮 Колко лота?“ за US30: договор 1 (1 лот = 1 $ на пункт), стоп 100 пункта под цената. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCalcIndex() = settings { it.copy(newsGuardMinutes = 0) }.let {
+        us30Quote()
+        shoot("phone-82-calc-us30", Tab.SIGNALS, "1 лот = 1") {
+            seg("Моите")
+            compose.onAllNodesWithText("🧮 Колко лота?")[0].performScrollTo().performClick(); compose.waitForIdle()
+            compose.onAllNodesWithText("▾ Още:", substring = true)[0].performScrollTo().performClick(); compose.waitForIdle()
+            chip("US30")
+            type("Размер на договора (Contract size)", "1")
+            chip("Купувам")
+            type("Стоп", "44080")
+            // Под договора: лотът, сметнат с него.
+            compose.onAllNodes(hasSetTextAction() and hasText("Цел 1 (по желание)"))[0].performScrollTo(); compose.waitForIdle()
+        }
+        // 24 $ до дневния стоп / 100,5 пункта × 1 $ на пункт → 0,23 лота (надолу), в пунктове, не в пипсове.
+        assertTrue(compose.onAllNodesWithText("Купи 0,23 лота", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("стоп 100,5 пункта · 1 пункт = 0,23", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+    /** „🧮 Колко лота?“ за WTI: договор 1000 барела (1 лот = 10 $ на пипс от 0,01), стоп 35 пипса над цената. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCalcOil() = settings { it.copy(newsGuardMinutes = 0) }.let {
+        val f = app.files
+        f.store.saveState(f.store.state().let { it.copy(quotes = it.quotes + ("USOIL" to bg.tradepulse24.engine.Quote(68.452, nowSeconds() - 300, "OANDA"))) })
+        shoot("phone-84-calc-wti", Tab.SIGNALS, "1000 барела = 10") {
+            seg("Моите")
+            compose.onAllNodesWithText("🧮 Колко лота?")[0].performScrollTo().performClick(); compose.waitForIdle()
+            compose.onAllNodesWithText("▾ Още:", substring = true)[0].performScrollTo().performClick(); compose.waitForIdle()
+            chip("WTI")
+            type("Размер на договора (Contract size)", "1000")
+            chip("Продавам")
+            type("Стоп", "68.802")
+            compose.onAllNodes(hasSetTextAction() and hasText("Цел 1 (по желание)"))[0].performScrollTo(); compose.waitForIdle()
+        }
+        // До 24 $ (дневният стоп) / (35 пипса × 10 $ на лот) → 0,06 лота, в пипсове от 0,01.
+        assertTrue(compose.onAllNodesWithText("Продай 0,06 лота", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("стоп 35 пипса · 1 пипс = 0,6", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("Петрол WTI е без сигнали", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+    /** Отворена US30 (договор 1, 0,5 лота): новината за USD след малко — посоката за индекса е „неясна“, а сделката не се затваря сама. */
+    private fun us30Trade(): String {
+        us30Quote()
+        val f = app.files
+        val now = nowSeconds()
+        val t = bg.tradepulse24.engine.MyTrades.manual(bg.tradepulse24.engine.MyTrades.manualGroup("US30", now - 5400), "US30", 1, 44_100.0, 0.5, 44_000.0, 44_300.0, null,
+            now - 5400, now - 5400, "USD", account = f.accounts().main, spec = bg.tradepulse24.engine.ContractSpec(1.0, "USD"))
+        f.saveTrades(f.trades().let { it.copy(open = listOf(t) + it.open) })
+        return "m-" + t.id
+    }
+    /** „Стоп и цели“ на US30, записана без договор: предлага се запомненият за инструмента (1 лот = 1 $ на пункт). */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEditIndexContract() {
+        us30Quote()
+        val f = app.files
+        val now = nowSeconds()
+        val t = bg.tradepulse24.engine.MyTrades.manual(bg.tradepulse24.engine.MyTrades.manualGroup("US30", now - 5400), "US30", 1, 44_100.0, 0.5, 44_000.0, 44_300.0, null,
+            now - 5400, now - 5400, "USD", account = f.accounts().main)
+        assertTrue(t.spec == null)
+        f.saveTrades(f.trades().let { it.copy(open = listOf(t) + it.open) })
+        settings { it.copy(contracts = mapOf("US30" to bg.tradepulse24.engine.ContractSpec(1.0, "USD"))) }
+        shoot("phone-85-edit-us30", Tab.SIGNALS, "1 лот = 1") {
+            seg("Моите")
+            press("m-" + t.id, "Стоп и цели")
+            compose.onAllNodesWithText("1 лот = 1", substring = true)[0].performScrollTo(); compose.waitForIdle()
+        }
+        // Сделката с индекс не се затваря сама — и подсказката на режима го казва.
+        assertTrue(compose.onAllNodesWithText("Не я затварям сам — при брокера цената е малко различна", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("Затварям в дневника при твоя стоп", substring = true).fetchSemanticsNodes().isEmpty())
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeIndex() = us30Trade().let { key -> shoot("phone-83-trade-us30", Tab.SIGNALS, "посоката за US30 е неясна") {
+        seg("Моите")
+        press(key, "Още ▾")
+        compose.onAllNodesWithText("не я затварям сам", substring = true)[0].performScrollTo()
+    } }
 }

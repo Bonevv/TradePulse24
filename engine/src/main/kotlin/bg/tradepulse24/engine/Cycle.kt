@@ -120,7 +120,9 @@ class Cycle(
         val openAtStart = files.trades().open
         val wanted = items.values.flatten().toSet() + openAtStart.map { it.pair } + settings.watched(now)
         val currencies = (files.accounts().active.map { it.currency } + openAtStart.map { it.currency }).toSet().ifEmpty { setOf("USD") }
-        val pairs = wanted + wanted.flatMap { Risk.needs(it, currencies) }
+        // Индекс или петрол: печалбата може да е в друга валута по договора при брокера (на сделката или запомнения).
+        fun specs(p: String) = (openAtStart.filter { it.pair == p }.mapNotNull { it.spec } + listOfNotNull(settings.contract(p))).distinct()
+        val pairs = wanted + wanted.flatMap { p -> Risk.needs(p, currencies) + specs(p).flatMap { Risk.needs(p, currencies, it) } }
 
         fun announce(a: Announcement) {
             if (state.announced.containsKey(a.key)) return

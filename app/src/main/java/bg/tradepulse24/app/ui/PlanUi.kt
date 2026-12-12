@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import bg.tradepulse24.engine.Chance
 import bg.tradepulse24.engine.Entry
 import bg.tradepulse24.engine.Impact
+import bg.tradepulse24.engine.Levels
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.MyOrder
 import bg.tradepulse24.engine.Payoff
@@ -396,7 +397,7 @@ internal fun OrderCard(o: MyOrder, state: UiState, vm: MainViewModel) {
             LevelsRow(o.pair, vm, listOf(Triple(o.name, o.entry, MaterialTheme.colorScheme.onSurface), Triple("Стоп", o.stop, Sell),
                 Triple(if (o.tp2 != null) "Цел 1" else "Цел", o.tp1, Buy), Triple("Цел 2", o.tp2, Buy)))
         }
-        Hint("Сложена ${MarketTime.label(o.placedAt, state.now)}" + (if (o.follow) " · следва стратегията" else " · моите нива") +
+        Hint("Сложена ${MarketTime.label(o.placedAt, state.now)}" + (when (o.levels) { Levels.STRATEGY -> " · следва стратегията"; Levels.MIXED -> " · стоп по стратегията, мои цели"; Levels.MINE -> " · моите нива" }) +
             " · изпълнението я прави сделка в „Моите“ сама, по цените, които виждам.", Muted)
         FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (step.tone >= 0) Button(onClick = { filling = !filling }) { Text("✅ Изпълни се") }

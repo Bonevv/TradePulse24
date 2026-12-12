@@ -82,9 +82,12 @@ object Payoff {
         return Line(parts.joinToString(" · "), detail, when { exp == null || flat -> 0; exp > 0 -> 1; else -> -1 })
     }
 
-    /** Пари за 1R (от входа до стопа) при lots, във валутата на сметката. null — липсва курс за превръщане. */
-    fun perR(pair: String, entry: Double, stop: Double, lots: Double, currency: String, quote: (String) -> Double?): Double? {
-        val inst = Instruments.get(pair) ?: return null
+    /**
+     * Пари за 1R (от входа до стопа) при lots, във валутата на сметката. null — липсва курс за превръщане
+     * или (при индекс и петрол) договорът от брокера — spec.
+     */
+    fun perR(pair: String, entry: Double, stop: Double, lots: Double, currency: String, spec: ContractSpec? = null, quote: (String) -> Double?): Double? {
+        val inst = Instruments.get(pair)?.with(spec)?.takeIf { it.known } ?: return null
         val conv = Risk.conv(inst, currency, entry, quote) ?: return null
         return abs(entry - stop) * inst.contract * lots * conv
     }

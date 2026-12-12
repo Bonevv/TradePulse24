@@ -182,7 +182,7 @@ data class GuardIssue(
     /** stop — не влизай; warn — внимание; info — за сведение. */
     val level: String,
     val text: String,
-    /** news — заради важна новина (изчакай, а не „не“). */
+    /** news — заради важна новина (изчакай, а не „не“); contract — липсва договорът на индекс или петрол. */
     val code: String = "",
 )
 
@@ -363,8 +363,11 @@ object Prop {
             if (t.stop == null || s == null) { noStop++; afterStops += f ?: 0.0 } else { afterStops += s; openRisk += max(0.0, -s) }
         }
         val equity = if (unknown == 0) balance + floating else null
-        if (unknown > 0) notes.add("Няма цена за $unknown отворени сделки — equity не е известно.")
-        if (noStop > 0) notes.add("$noStop отворени сделки без стоп — най-лошият случай не е известен.")
+        // Без пари: няма цена, курс или (при индекс и петрол) договор от брокера.
+        if (unknown > 0) notes.add("Без сума за $unknown отворени сделки (няма цена, курс или договор от брокера) — equity не е известно.")
+        val stopless = open.count { it.stop == null }
+        if (stopless > 0) notes.add("$stopless отворени сделки без стоп — най-лошият случай не е известен.")
+        if (noStop > stopless) notes.add("${noStop - stopless} отворени сделки без сума до стопа (няма курс или договор от брокера) — най-лошият случай не е известен.")
         val missingMoney = closed.count { (it.closedAt ?: 0) >= a.stageStart && it.money == null }
         if (missingMoney > 0) notes.add("$missingMoney затворени сделки без сума (липсваше курс) — синхронизирай баланса.")
 
@@ -604,12 +607,10 @@ object Prop {
     /** Напомнянето за уикенда идва от правилата на фирмата (затваряне преди уикенда). */
     fun weekendCovered(a: PropAccount): Boolean = a.active && a.funded && a.rules?.weekend.let { it == "funded_close" || it == "auto_close" }
 
-    private fun touches(pair: String, currency: String): Boolean = Instruments.get(pair)?.currencies?.contains(currency) ?: false
-
-    /** Маржин в валутата на сметката (за проверка на ливъриджа), null ако не е известен. */
-    fun margin(pair: String, lots: Double, price: Double, leverage: Double, account: String, quote: (String) -> Double?): Double? {
-        val inst = Instruments.get(pair) ?: return null
-        if (leverage <= 0) return null
+    /** Маржин в валутата на сметката (за проверка на ливъриджа), null ако не е известен. spec — договорът на индекс или петрол. */
+    fun margin(pair: String, lots: Double, price: Double, leverage: Double, account: String, spec: ContractSpec? = null, quote: (String) -> Double?): Double? {
+        val inst = Instruments.get(pair)?.with(spec) ?: return null
+        if (leverage <= 0 || !inst.known) return null
         val conv = Risk.conv(inst, account, price, quote) ?: return null
         return lots * inst.contract * price * conv / leverage
     }
@@ -618,9 +619,10 @@ object Prop {
      * Проверка преди вход в една сметка: колко лота (по най-лошия случай — всички стопове ударени) и какво пречи —
      * правилата на фирмата и „Моите правила“ (от st.rules). newsMinutes — личната пауза около важни новини (Настройки).
      * together — всички сметки, в които влизаш със същия сигнал (за правилата за еднакви сделки). book — за риска по валута и маржина.
+     * spec — договорът при брокера за индекс или петрол (без него лотът им не се смята).
      */
     fun guard(st: PropStatus, pair: String, dir: Int, entry: Double, stop: Double?, now: Long, events: List<CalendarEvent>, quotes: Map<String, Quote>,
-              newsMinutes: Int = 0, together: List<PropAccount> = listOf(st.account), book: TradeBook? = null): GuardResult {
+              newsMinutes: Int = 0, together: List<PropAccount> = listOf(st.account), book: TradeBook? = null, spec: ContractSpec? = null): GuardResult {
         val a = st.account
         val r = a.rules
         val my = st.rules
@@ -650,26 +652,27 @@ object Prop {
         if (my.openPct > 0) cap(base * my.openPct / 100 - st.openRisk, "общия риск в отворени сделки (до ${pct(my.openPct)})")
         if (my.currencyPct > 0 && book != null && dir != 0) {
             val ex = exposure(book.open.filter { it.account == a.id && it.paper == a.paper }, quotes, null).associateBy { it.currency }
-            val b = pair.take(3)
-            val q = pair.takeLast(3)
-            // Покупка губи, ако базовата валута поевтинее или котираната поскъпне; продажба — обратното.
-            val worst = listOf(b to ((if (dir > 0) ex[b]?.ifFalls else ex[b]?.ifRises) ?: 0.0), q to ((if (dir > 0) ex[q]?.ifRises else ex[q]?.ifFalls) ?: 0.0)).maxBy { it.second }
-            cap(base * my.currencyPct / 100 - worst.second, "риска в ${Instruments.asset(worst.first)} (до ${pct(my.currencyPct)})")
+            // Покупка губи, ако базовата валута поевтинее или котираната поскъпне; продажба — обратното. Индекс и петрол — по групата си.
+            val worst = Instruments.get(pair)?.legs.orEmpty()
+                .map { (c, sign) -> c to ((if (dir * sign > 0) ex[c]?.ifFalls else ex[c]?.ifRises) ?: 0.0) }.maxByOrNull { it.second }
+            if (worst != null) cap(base * my.currencyPct / 100 - worst.second, "риска в ${Instruments.asset(worst.first)} (до ${pct(my.currencyPct)})")
         }
-        if (st.noStop > 0) warn("Има отворени сделки без стоп — лотът е сметнат без тях, а рискът им е неизвестен.")
+        if (st.noStop > 0) warn("Има отворени сделки с неизвестен риск (без стоп, курс или договор) — лотът е сметнат без тях.")
         if (stop == null) {
             if (my.needStop) stop("Без стоп — правилото ти е всяка сделка да има стоп. Без него рискът е неограничен.")
             else warn("Без стоп рискът е неограничен и лотът не може да се сметне — въведи го сам.")
         }
-        val sizing = if (stop != null && allowed > 0) Risk.size(pair, entry, stop, allowed, 100.0, cur, price) else null
+        val sizing = if (stop != null && allowed > 0) Risk.size(pair, entry, stop, allowed, 100.0, cur, spec, price) else null
+        val inst = Instruments.get(pair)
+        if (inst?.cfd == true && !inst.with(spec).known)
+            issues.add(GuardIssue("info", "Въведи „Размер на договора“ на ${inst.name} от брокера — без него не мога да сметна лота и парите.", "contract"))
         if (allowed <= 0) stop("Няма място: ако всички отворени сделки ударят стоп, ще стигнеш ${limitBy ?: "лимита"}.")
         else if (sizing?.tooSmall == true) stop("Дори 0,01 лота рискува ${money(sizing.actualRisk, cur)} — повече от позволените ${money(allowed, cur)} (${limitBy ?: "риск ${pct(st.riskPct)}"}).")
         else if (sizing != null && limitBy != null) info("Лотът е намален заради $limitBy: до ${money(allowed, cur)} риск.")
         if (st.halved) info("Сметката е ${pct(st.drawdownPct)} под върха — рискът е наполовина (${pct(st.riskPct)}), докато спадът не стане до ${pct(my.drawdownPct / 2)}.")
 
         // Новини
-        val inst = Instruments.get(pair)
-        val high = events.filter { it.high && touches(pair, it.currency) }
+        val high = events.filter { it.high && Impact.touches(pair, it.currency) }
         if (r != null && newsOn(a)) {
             val w = r.newsMinutes * 60L
             val near = high.firstOrNull { abs(it.time - now) <= w }
@@ -700,19 +703,30 @@ object Prop {
         if (st.reachedTarget && st.days >= st.minDays && !a.funded) info("Целта е постигната — не е нужно да рискуваш повече в тази фаза.")
         else if (st.reachedTarget && st.days < st.minDays) info("Целта е постигната; остават ${st.minDays - st.days} търговски дни — малка сделка стига за ден.")
 
-        // Ливъридж / маржин (златото и среброто — по ливъриджа за метали)
-        fun metal(p: String) = Instruments.get(p)?.metal == true
-        val metalName = Instruments.get(pair)?.takeIf { it.metal }?.let { Instruments.asset(it.base) }
-        val lev = if (metal(pair)) r?.metalLeverage ?: 0.0 else r?.fxLeverage ?: 0.0
+        // Ливъридж / маржин (златото и среброто — по ливъриджа за метали; индексите и петролът — по своя, ако фирмата го казва)
+        // Сметка, създадена преди версия 7.1, пази копие на правилата без ливъриджа за индексите — тогава от шаблона на програмата.
+        val template = r?.let { PropFirms.get(it.program) }
+        fun lev(p: String): Double = when (Instruments.get(p)?.kind) {
+            AssetKind.METAL -> r?.metalLeverage ?: 0.0
+            AssetKind.INDEX -> r?.indexLeverage?.takeIf { it > 0 } ?: template?.indexLeverage ?: 0.0
+            AssetKind.OIL -> r?.oilLeverage?.takeIf { it > 0 } ?: template?.oilLeverage ?: 0.0
+            else -> r?.fxLeverage ?: 0.0
+        }
+        val levName = when (inst?.kind) {
+            AssetKind.METAL -> Instruments.asset(inst.base)
+            AssetKind.INDEX -> "индексите"
+            AssetKind.OIL -> "петрола"
+            else -> null
+        }
+        val lev = lev(pair)
         if (sizing != null && !sizing.tooSmall && lev > 0 && st.equity != null && book != null) {
-            val need = margin(pair, sizing.lots, entry, lev, cur, price)
+            val need = margin(pair, sizing.lots, entry, lev, cur, spec, price)
             val used = book.open.filter { it.account == a.id && it.paper == a.paper }.sumOf { t ->
-                val l = if (metal(t.pair)) r?.metalLeverage ?: 0.0 else r?.fxLeverage ?: 0.0
-                margin(t.pair, t.lots, price(t.pair) ?: t.entry, l, cur, price) ?: 0.0
+                margin(t.pair, t.lots, price(t.pair) ?: t.entry, lev(t.pair), cur, t.spec, price) ?: 0.0
             }
             if (need != null && need + used > st.equity * 0.9)
-                warn("Маржин: ${money(need, cur)} за тази сделка + ${money(used, cur)} заети при ливъридж 1:${Speech.r(lev)}${metalName?.let { " за $it" } ?: ""} — близо до equity ${money(st.equity, cur)}. Платформата може да откаже лота.")
-        } else if (metalName != null && r != null && r.metalLeverage <= 0.0 && a.prop) info("Ливъриджът за $metalName при ${r.firmName} не е известен — провери маржина в платформата.")
+                warn("Маржин: ${money(need, cur)} за тази сделка + ${money(used, cur)} заети при ливъридж 1:${Speech.r(lev)}${levName?.let { " за $it" } ?: ""} — близо до equity ${money(st.equity, cur)}. Платформата може да откаже лота.")
+        } else if (levName != null && r != null && lev <= 0.0 && a.prop) info("Ливъриджът за $levName при ${r.firmName} не е известен — провери маржина в платформата.")
 
         // Еднакви сделки в няколко сметки
         val ftmo = together.filter { it.rules?.firm == PropFirms.FTMO }
@@ -797,7 +811,7 @@ object Prop {
         // Новини с ограничение и отворени сделки (когато идва общото напомняне за новината — правилото е в него, covered).
         if (r != null && newsOn(a)) {
             for (e in events.filter { it.high && it.time in now..(now + 20 * 60) && !covered(it) }) {
-                val hit = open.filter { touches(it.pair, e.currency) }
+                val hit = open.filter { Impact.touches(it.pair, e.currency) }
                 if (hit.isEmpty()) continue
                 add("news:${e.id}", "новина след ${(e.time - now) / 60} мин", "${e.currency} ${e.titleBg.ifEmpty { e.title }} в ${MarketTime.label(e.time, now)}: ${hit.joinToString { it.pairName }}. ${firstSentence(r.newsEffect)}",
                     "След ${(e.time - now) / 60} минути важна новина за ${e.currency}. Имаш отворена сделка в ${a.name}.", pair = hit.first().pair, about = hit.map { it.id })
@@ -808,7 +822,10 @@ object Prop {
 
     // ——— Риск по валута ———
 
-    /** Колко се губи по валута, ако всички стопове ударят (само отворени сделки със стоп — подай сделките на една сметка). base — за процентите. */
+    /**
+     * Колко се губи по валута, ако всички стопове ударят (само отворени сделки със стоп — подай сделките на една сметка). base — за процентите.
+     * Индексите и петролът се броят по групата си (US30, US500 и US100 — заедно като „US индексите“), не по валута.
+     */
     fun exposure(trades: List<MyTrade>, quotes: Map<String, Quote>, base: Double?): List<Exposure> {
         val price = { p: String -> quotes[p]?.price }
         val rises = HashMap<String, Double>()
@@ -817,11 +834,11 @@ object Prop {
         for (t in trades.filter { it.open && it.stop != null }) {
             val loss = MyTrades.pnl(t, t.stop!!, price).money?.let { max(0.0, -it) } ?: continue
             if (loss <= 0) continue
-            val b = t.pair.take(3)
-            val q = t.pair.takeLast(3)
             // Покупка: губи, ако базовата поевтинее или котираната поскъпне. Продажба — обратното.
-            if (t.dir > 0) { falls.merge(b, loss, Double::plus); rises.merge(q, loss, Double::plus) } else { rises.merge(b, loss, Double::plus); falls.merge(q, loss, Double::plus) }
-            count.merge(b, 1, Int::plus); count.merge(q, 1, Int::plus)
+            for ((c, sign) in MyTrades.inst(t)?.legs.orEmpty()) {
+                (if (t.dir * sign > 0) falls else rises).merge(c, loss, Double::plus)
+                count.merge(c, 1, Int::plus)
+            }
         }
         return count.keys.map { c ->
             val up = rises[c] ?: 0.0
@@ -830,13 +847,12 @@ object Prop {
         }.sortedByDescending { max(it.ifRises, it.ifFalls) }
     }
 
-    /** „Ако USD поскъпне: −2,4% (3 сделки)“ — само най-рисковата посока за всяка валута. */
+    /** „Ако USD поскъпне: −2,4% (3 сделки)“, „Ако US индексите паднат: −1%“ — само най-рисковата посока за всяка валута или група. */
     fun exposureText(e: Exposure, cur: String): String {
         val upWorse = e.ifRises >= e.ifFalls
         val loss = if (upWorse) e.ifRises else e.ifFalls
         val p = if (upWorse) e.risesPct else e.fallsPct
-        val name = Instruments.asset(e.currency)
-        return "Ако $name ${if (upWorse) "поскъпне" else "поевтинее"}: −${p?.let { pct(it) } ?: money(loss, cur)}" + (if (p != null) " (${money(-loss, cur)})" else "") + " · ${e.trades} сд."
+        return "Ако ${Instruments.assetMove(e.currency, upWorse)}: −${p?.let { pct(it) } ?: money(loss, cur)}" + (if (p != null) " (${money(-loss, cur)})" else "") + " · ${e.trades} сд."
     }
 
     /** Честен баланс: платени такси срещу получени тегления (+ върнати такси). */

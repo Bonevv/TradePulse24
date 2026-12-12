@@ -42,7 +42,7 @@ object MyNews {
      */
     fun before(e: CalendarEvent, open: List<MyTrade>, accounts: List<PropAccount> = emptyList(), advise: (Group) -> List<String> = { emptyList() },
                move: (Group) -> String? = { null }): Hit? {
-        val hit = groups(open).filter { Impact.sign(it.pair, e.currency) != 0 }
+        val hit = groups(open).filter { Impact.touches(it.pair, e.currency) }
         if (hit.isEmpty()) return null
         val k = Impact.kind(e)
         val (good, bad) = if (k == Impact.Kind.TALK) "ястребов тон" to "гълъбов" else "по-добри данни" to "по-слаби"
@@ -53,8 +53,15 @@ object MyNews {
         for (g in hit.take(4)) {
             val s = Impact.sign(g.pair, e.currency)
             val help = s * g.dir > 0
-            when (k) {
-                Impact.Kind.HOLIDAY -> lines.add("$MINE ${cap(g.label)}: празник за ${e.currency} — по-тънък пазар, възможни резки движения.")
+            when {
+                k == Impact.Kind.HOLIDAY -> lines.add("$MINE ${cap(g.label)}: празник за ${e.currency} — по-тънък пазар, възможни резки движения.")
+                // Индекс или петрол: новината го мести, но в коя посока — неясно (силни данни могат и да го качат, и да го свалят).
+                s == 0 -> {
+                    lines.add("$MINE ${cap(g.label)}: новина за ${e.currency} — посоката за ${g.name} е неясна, цената може да скочи и нагоре, и надолу.")
+                    spoken.add("Имаш отворена ${g.spoken.removePrefix("твоята ")}: посоката от новината е неясна, но цената може да скочи.")
+                    if (moved.add(g.pair)) move(g)?.let { lines.add(it) }
+                    advise(g).let { a -> lines.addAll(a); todo.addAll(a) }
+                }
                 else -> {
                     lines.add("$MINE ${cap(g.label)}: $good за ${e.currency} — ${if (help) "в нейна полза" else "срещу нея"}, $bad — ${if (help) "срещу нея" else "в нейна полза"}.")
                     spoken.add("Имаш отворена ${g.spoken.removePrefix("твоята ")}: $good ${if (help) "са в нейна полза" else "са срещу нея"}.")
@@ -78,14 +85,16 @@ object MyNews {
 
     /** След резултата: в полза или срещу всяка засегната сделка (по числото спрямо прогнозата). null — не засяга моя сделка. */
     fun after(e: CalendarEvent, open: List<MyTrade>): Hit? {
-        val hit = groups(open).filter { Impact.sign(it.pair, e.currency) != 0 }
+        val hit = groups(open).filter { Impact.touches(it.pair, e.currency) }
         if (hit.isEmpty()) return null
         val g0 = Impact.good(e)
         val lines = ArrayList<String>()
         val spoken = ArrayList<String>()
         for (g in hit.take(4)) {
             if (g0 == null) { lines.add("$MINE ${cap(g.label)}: без ясна посока от самата новина."); continue }
-            val move = if (g0) Impact.sign(g.pair, e.currency) else -Impact.sign(g.pair, e.currency)
+            val s = Impact.sign(g.pair, e.currency)
+            if (s == 0) { lines.add("$MINE ${cap(g.label)}: какво значи резултатът за ${g.name} — неясно (не следва само ${e.currency}). Гледай цената и стопа."); continue }
+            val move = if (g0) s else -s
             val help = move * g.dir > 0
             val stop = g.stop?.takeIf { !help }?.let { " Стопът ти е ${Speech.price(it, g.pair)}." } ?: ""
             lines.add((if (help) "$MINE Резултатът е в полза на " else "⚠ $MINE Резултатът е срещу ") + "${g.label} (${g.name} ${Impact.arrow(move)}).$stop")
@@ -97,9 +106,12 @@ object MyNews {
     /** Посоката на инструмента, когато валутата поскъпва — и за златото (XAU). */
     private fun sign(pair: String, currency: String): Int = if (pair == "XAUUSD" && currency == "XAU") 1 else Impact.sign(pair, currency)
 
+    /** Заглавието засяга инструмента: по валутата му (и златото — по XAU); индексите и петролът — по валутата си, без посока. */
+    private fun touches(pair: String, currency: String): Boolean = sign(pair, currency) != 0 || Impact.touches(pair, currency)
+
     /** Важно заглавие: по оценката на AI за валутите — в полза или срещу всяка засегната сделка. null — не засяга моя сделка. */
     fun headline(h: Headline, open: List<MyTrade>): Hit? {
-        val hit = groups(open).filter { g -> h.currencies.any { sign(g.pair, it) != 0 } || h.tone.keys.any { sign(g.pair, it) != 0 } }
+        val hit = groups(open).filter { g -> h.currencies.any { touches(g.pair, it) } || h.tone.keys.any { touches(g.pair, it) } }
         if (hit.isEmpty()) return null
         val lines = ArrayList<String>()
         val spoken = ArrayList<String>()

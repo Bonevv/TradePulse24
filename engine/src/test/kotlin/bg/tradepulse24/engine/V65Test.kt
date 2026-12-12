@@ -21,7 +21,7 @@ class V65Test {
             val found = Instruments.KEYS.count { it == cur[i] + cur[j] || it == cur[j] + cur[i] }
             assertEquals("${cur[i]}/${cur[j]}", 1, found)
         }
-        assertEquals(30, Instruments.ALL.size)
+        assertEquals(30, Instruments.ALL.count { !it.cfd })
         assertEquals(Instruments.ALL.size, Instruments.KEYS.toSet().size)
         assertEquals(listOf("EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCHF", "USDCAD", "NZDUSD", "XAUUSD"), Instruments.CORE.map { it.key })
         assertEquals("EURUSD", Instruments.ALL.first().key)

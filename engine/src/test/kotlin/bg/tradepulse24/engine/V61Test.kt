@@ -77,9 +77,12 @@ class V61Test {
         assertTrue(a.key, a.key.endsWith(":stop:be"))
         assertTrue(a.speech, a.speech.startsWith("Твоята сделка: стратегията премести стопа"))
         assertEquals(listOf("t1"), a.about)
-        // „Следвай стратегията“ без автоматичното следене — местиш го ти.
-        val f = MyTrades.check(TradeBook(open = listOf(t.copy(follow = true))), emptyMap(), listOf(s), now, true).second.single()
-        assertTrue(f.body, f.body.contains("Премести го при брокера и в „Стоп и цели“"))
+        // „Следвай стратегията“ без автоматичното следене — местиш го ти при брокера, а в дневника вече е преместен (версия 7.1).
+        val (fb, fo) = MyTrades.check(TradeBook(open = listOf(t.copy(follow = true))), emptyMap(), listOf(s), now, true)
+        val f = fo.single()
+        assertTrue(f.body, f.body.contains("Премести го при брокера (твоят беше 1,095) — тук вече е преместен"))
+        assertEquals(1.1000, fb.open.single().stop!!, 1e-9)
+        assertTrue(MyTrades.TODO_STOP in fb.open.single().todo)
         // Няколко сметки: за коя е; една и съща в две сметки — едно известие с двете.
         val one = MyTrades.check(TradeBook(open = listOf(t.copy(account = "p", accountName = "Лична"))), emptyMap(), listOf(s), now, true, many = true).second.single()
         assertTrue(one.body, one.body.startsWith("Лична: "))
