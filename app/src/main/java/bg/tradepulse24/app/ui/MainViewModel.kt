@@ -38,6 +38,7 @@ import bg.tradepulse24.engine.Migrate
 import bg.tradepulse24.engine.MyRules
 import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropAccount
+import bg.tradepulse24.engine.Forward
 import bg.tradepulse24.engine.aiClient
 import bg.tradepulse24.engine.Guide as TradeGuide
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +98,8 @@ data class UiState(
     val segment: String? = null,
     /** Страница от Настройки, която да се отвори (напр. „Стратегии“ от „Сигнали“); след показване — null. */
     val settingsPage: String? = null,
+    /** Проверката „от теста насам“ — за реда в „Стратегии“. */
+    val forward: Forward.Status = Forward.Status(),
 )
 
 /** Един ред от „Влязох“: сметката (null — без сметка), лотът и какво предложи пазачът (за „по правилата“ и „Пътят“). */
@@ -139,6 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 paidToday = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).paidToday(nowSeconds()) }.getOrDefault(0),
                 aiState = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).state() }.getOrDefault(AiState()),
                 selection = settings.selection(app.catalog),
+                forward = Forward.status(app.forwardBook),
                 // Осемте и вече теглените кръстосани — без да се създават празни файлове за останалите.
                 coverage = Instruments.KEYS.filter { files.store.has(it, Bars.M15) }.associateWith { runCatching { files.store.bars(it, Bars.M15).lastOrNull()?.get(0)?.toLong() }.getOrNull() },
                 chat = files.chat(),
@@ -166,12 +170,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refresh(force: Boolean = true, quiet: Boolean = false) {
+    fun refresh(force: Boolean = true, quiet: Boolean = false, forwardNow: Boolean = false) {
         if (_state.value.refreshing) return
         _state.update { it.copy(refreshing = true) }
         viewModelScope.launch {
             try {
-                val report = withContext(Dispatchers.Default) { Runner.cycle(app, force) }
+                val report = withContext(Dispatchers.Default) { Runner.cycle(app, force, forwardNow) }
+                if (forwardNow) say(report.errors.firstOrNull { it.startsWith("Проверка занапред") } ?: "Проверката „от теста насам“ е готова.")
                 if (!quiet) say(if (report.errors.isEmpty()) "Обновено" else report.errors.first())
             } catch (e: Throwable) {
                 say("Грешка: " + (e.message ?: e.javaClass.simpleName))
@@ -183,6 +188,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    /** „Провери сега“ в „Стратегии“: проверката „от теста насам“ за всички стратегии наведнъж. */
+    fun checkForward() = refresh(force = false, quiet = true, forwardNow = true)
 
     fun say(message: String?) = _state.update { it.copy(message = message) }
 

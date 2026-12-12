@@ -2,6 +2,7 @@ package bg.tradepulse24.engine
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 data class Bench(val z: Double = 0.0, val pct: Int = 0, @SerialName("mean_r") val meanR: Double = 0.0, @SerialName("long_share") val longShare: Double = 0.0, val runs: Int = 0)
@@ -50,8 +51,14 @@ data class Catalog(
     val schema: Int = 1,
     @SerialName("generated_at") val generatedAt: Long = 0,
     @SerialName("data_end") val dataEnd: Long = 0,
+    /** Инструмент → графика → [начало, край] на историята в теста — за това колко често дава сигнал. */
+    val history: Map<String, Map<String, List<Long>>> = emptyMap(),
     val approved: List<String> = emptyList(),
     val entries: List<CatalogEntry> = emptyList(),
+    /** Проверката „от теста насам“ ("id|двойка" → сделките след теста). Не е във файла на каталога — смята се в телефона (Forward). */
+    @Transient val forward: Map<String, Forward.Stats> = emptyMap(),
+    /** Кога е завършила последната пълна проверка занапред (0 — още няма). */
+    @Transient val forwardDone: Long = 0,
 ) {
     private val byId by lazy { entries.associateBy { it.id } }
     fun entry(id: String): CatalogEntry? = byId[id]
@@ -65,9 +72,43 @@ data class Catalog(
     /** Общото разпределение от всички тествани комбинации и шансът на всяка (виж Odds) — смятат се веднъж. */
     val prior: Odds.Prior by lazy { Odds.prior(this) }
     private val chances: Map<String, Odds.Chance> by lazy {
-        entries.flatMap { e -> e.pairs.mapNotNull { p -> Odds.chance(p, prior)?.let { "${e.id}|${p.pair}" to it } } }.toMap()
+        entries.flatMap { e -> e.pairs.mapNotNull { p -> "${e.id}|${p.pair}".let { key -> Odds.chance(p, prior, forward[key])?.let { key to it } } } }.toMap()
     }
     fun chance(key: String): Odds.Chance? = chances[key]
+
+    /** Същият каталог с проверката занапред от телефона (само ако е за същия край на теста). */
+    fun withForward(book: ForwardBook): Catalog =
+        if (book.since != dataEnd) copy(forward = emptyMap(), forwardDone = 0)
+        else copy(forward = book.combos.mapValues { Forward.stats(it.value) }, forwardDone = book.doneAt)
+
+    fun forwardOf(key: String): Forward.Stats? = forward[key]
+    fun forwardState(key: String): Forward.State = Forward.state(forward[key], chance(key))
+
+    /** Сделки на месец в теста — колко често дава сигнал (по продължителността на историята за графиката; H4 се сглобява от H1). */
+    fun perMonth(key: String): Double? {
+        val parts = key.split('|').takeIf { it.size == 2 } ?: return null
+        val e = eval(parts[0], parts[1]) ?: return null
+        val tf = byId[parts[0]]?.tf ?: return null
+        val span = history[parts[1]]?.get(if (tf == "H4") "H1" else tf)?.takeIf { it.size == 2 } ?: return null
+        val months = (span[1] - span[0]) / (30.44 * 86400)
+        return if (months >= 1) e.trades / months else null
+    }
+
+    /** Очакван резултат на месец (в R, след поправката за късмета): очакван R на сделка × сделки на месец. */
+    fun monthlyR(key: String): Double? {
+        val c = chance(key) ?: return null
+        val m = perMonth(key) ?: return null
+        return c.r * m
+    }
+
+    /** Може ли да е в препоръката: поне Odds.GOOD; предварителната — потвърдена от проверката занапред; никоя — ясно по-слаба след теста. */
+    fun eligible(key: String): Boolean {
+        val c = chance(key) ?: return false
+        if (c.edge < Odds.GOOD) return false
+        val state = forwardState(key)
+        if (state == Forward.State.WEAKER) return false
+        return byId[key.substringBefore('|')]?.provisional != true || state == Forward.State.CONFIRMED
+    }
 
     /** Средната вероятност на група комбинации — какъв дял от тях вероятно наистина печели (null — няма оценка). */
     fun meanEdge(keys: Collection<String>): Double? = keys.mapNotNull { chances[it]?.edge }.takeIf { it.isNotEmpty() }?.average()
@@ -83,19 +124,20 @@ data class Catalog(
     }
 
     /**
-     * Препоръчаните за стила, от най-вероятната: вероятност поне Odds.GOOD, без „предварителните“ (правилата им са добавени
-     * или преработени, след като историята вече е разгледана — тестът им не е чист и процентът може да е завишен),
-     * най-много Odds.PER_PAIR на инструмент и Odds.MAX общо — за да не зависи всичко от един пазар (напр. само от златото).
+     * Препоръчаните за стила. Влизат само комбинации, които могат да са в препоръката (eligible: вероятност поне Odds.GOOD;
+     * предварителните — правилата им са добавени или преработени след разглеждане на историята — само след потвърждение
+     * от сделките след теста). Подредени са по очаквания резултат на месец: вероятният резултат на сделка × колко често дава сигнал.
+     * Така идват повече сигнали от по-доходните. Най-много Odds.PER_PAIR на инструмент в дневната и толкова в суинг търговията
+     * (за да не зависи всичко от един пазар, напр. само от златото) и Odds.MAX общо.
      */
     fun recommended(style: String = "all"): List<String> {
-        val perPair = HashMap<String, Int>()
+        val slots = HashMap<String, Int>()
         val out = ArrayList<String>()
-        for (key in ranked(style)) {
-            if (out.size >= Odds.MAX || (chance(key)?.edge ?: 0.0) < Odds.GOOD) break
-            if (byId[key.substringBefore('|')]?.provisional == true) continue
-            val pair = key.substringAfter('|')
-            if ((perPair[pair] ?: 0) >= Odds.PER_PAIR) continue
-            perPair[pair] = (perPair[pair] ?: 0) + 1
+        for (key in ranked(style).filter(::eligible).sortedByDescending { monthlyR(it) ?: 0.0 }) {
+            if (out.size >= Odds.MAX) break
+            val slot = key.substringAfter('|') + ":" + (byId[key.substringBefore('|')]?.style ?: "day")
+            if ((slots[slot] ?: 0) >= Odds.PER_PAIR) continue
+            slots[slot] = (slots[slot] ?: 0) + 1
             out.add(key)
         }
         return out

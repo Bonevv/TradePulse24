@@ -28,6 +28,8 @@ import bg.tradepulse24.engine.AppFiles
 import bg.tradepulse24.engine.Catalog
 import bg.tradepulse24.engine.Cycle
 import bg.tradepulse24.engine.CycleReport
+import bg.tradepulse24.engine.Forward
+import bg.tradepulse24.engine.ForwardBook
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.SharedEngine
 import bg.tradepulse24.engine.UrlHttp
@@ -38,7 +40,23 @@ import java.util.concurrent.TimeUnit
 class TradePulseApp : Application() {
     val files by lazy { AppFiles(File(filesDir, "tp")) }
     val secrets by lazy { Secrets(this) }
-    val catalog by lazy { Catalog.load() }
+    /** Каталогът от теста в приложението — зарежда се веднъж. */
+    private val baseCatalog by lazy { Catalog.load() }
+    private class ForwardView(val stamp: String, val book: ForwardBook, val catalog: Catalog)
+    @Volatile private var forwardView: ForwardView? = null
+
+    /** Проверката „от теста насам“ от телефона (forward.json) и каталогът с нея — четат се наново само когато файлът се смени. */
+    private fun forwardView(): ForwardView {
+        val f = files.forward
+        val stamp = "${f.lastModified()}:${f.length()}"
+        forwardView?.let { if (it.stamp == stamp) return it }
+        val book = Forward.forCatalog(files.forward(), baseCatalog)
+        return ForwardView(stamp, book, baseCatalog.withForward(book)).also { forwardView = it }
+    }
+
+    /** Каталогът с проверката „от теста насам“: шансът, препоръчаните и екранът „Стратегии“ са по нея. */
+    val catalog: Catalog get() = forwardView().catalog
+    val forwardBook: ForwardBook get() = forwardView().book
     val engine = SharedEngine()
     val voice by lazy { Voice(this) }
     val http = UrlHttp()
@@ -60,11 +78,11 @@ object AppClock { @Volatile var fixed: Long? = null }
 fun nowSeconds(): Long = AppClock.fixed ?: (System.currentTimeMillis() / 1000)
 
 object Runner {
-    /** Цикъл + известия + глас. Ползва се и от фоновата работа, и от бутона „Обнови“. */
-    suspend fun cycle(app: TradePulseApp, force: Boolean): CycleReport {
+    /** Цикъл + известия + глас. Ползва се и от фоновата работа, и от бутона „Обнови“; forwardNow — „Провери сега“ в „Стратегии“. */
+    suspend fun cycle(app: TradePulseApp, force: Boolean, forwardNow: Boolean = false): CycleReport {
         val now = nowSeconds()
         val report = try {
-            Cycle(app.files, app.http, app.secrets.keys(), app.catalog, app.engine).run(now, force)
+            Cycle(app.files, app.http, app.secrets.keys(), app.catalog, app.engine).run(now, force, forwardNow)
         } finally {
             app.engine.release()
         }
@@ -124,7 +142,7 @@ object Notifier {
         })
         manager.createNotificationChannel(NotificationChannel(SIGNALS, "📡 Сигнали на стратегиите", NotificationManager.IMPORTANCE_HIGH).apply { description = "Нови сигнали, входове, изходи и преместен стоп на стратегиите, по които нямаш сделка" })
         manager.createNotificationChannel(NotificationChannel(NEWS, "Новини", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Напомняния преди важни новини, резултати и важни заглавия" })
-        manager.createNotificationChannel(NotificationChannel(BRIEF, "Обзор и прегледи", NotificationManager.IMPORTANCE_LOW).apply { description = "Сутрешен обзор, вечерен и седмичен преглед на сделките" })
+        manager.createNotificationChannel(NotificationChannel(BRIEF, "Обзор и прегледи", NotificationManager.IMPORTANCE_LOW).apply { description = "Сутрешен обзор, вечерен и седмичен преглед на сделките, промени в препоръчаните стратегии" })
     }
 
     private const val SPEAKING_ID = 7002
@@ -155,12 +173,13 @@ object Notifier {
         val channel = when {
             a.mine -> TRADES
             a.kind == "signal" -> SIGNALS
-            a.kind == "brief" || a.kind == "review" -> BRIEF
+            a.kind == "brief" || a.kind == "review" || a.kind == "strategies" -> BRIEF
             else -> NEWS
         }
         // За моя сделка или поръчка — „Сигнали“ → „Моите“ (там е указанието какво да направиш); сметките — „Сметки“.
         val tab = when {
             a.kind == "prop" || a.kind == "review" -> "accounts"
+            a.kind == "strategies" -> "strategies"
             a.about.isNotEmpty() || a.kind == "trade" -> "mine"
             a.kind == "signal" -> "signals"
             else -> "news"

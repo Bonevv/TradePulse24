@@ -147,6 +147,37 @@ class ScreensTest {
         book = book.copy(open = book.open + openOnAccounts + paper, closed = book.closed + accountTrades)
         f.saveTrades(book)
         f.saveChat(listOf(ChatMessage("user", "Какво да следя днес?"), ChatMessage("assistant", "Основното събитие е докладът за заетостта в САЩ в 15:30. Внимавай с отворената позиция по USD/JPY.")))
+        forwardSample(now)
+    }
+
+    /**
+     * Проверката „от теста насам“ ~6 седмици след края на теста: две препоръчани вече потвърдени, другите още се проверяват,
+     * предварителна по пътя към препоръката (22/30) и една ясно по-слаба след теста. В препоръката са същите комбинации
+     * (редът им се мени — по очаквания резултат на месец с новите сделки).
+     */
+    private fun forwardSample(now: Long) {
+        val catalog = app.catalog
+        val start = bg.tradepulse24.engine.Forward.start(catalog.dataEnd)
+        fun combo(key: String, n: Int, avg: Double): Pair<String, bg.tradepulse24.engine.FwdCombo> {
+            val step = (now - 4 * 3600 - start) / n
+            // Средно точно avg (при стрес): ±1R около него, а при нечетен брой последната е точно avg.
+            val trades = (0 until n).map { i ->
+                val t = start + 3600 + i * step
+                val s = avg + if (n % 2 == 1 && i == n - 1) 0.0 else if (i % 2 == 0) 1.0 else -1.0
+                bg.tradepulse24.engine.FwdTrade(t, t + 5400, if (i % 3 == 0) -1 else 1, s + 0.05, s)
+            }
+            return key to bg.tradepulse24.engine.FwdCombo(trades, now - 4 * 3600, catalog.entry(key.substringBefore('|'))!!.version)
+        }
+        val combos = mapOf(
+            combo("lib_chandelier-H1|USDJPY", 34, 0.15), combo("lib_ema_9_21-H1|USDJPY", 25, -0.1), combo("lib_psar_ema-H1|XAUUSD", 32, 0.1),
+            combo("research_kama-H4|XAUUSD", 13, 0.3), combo("lib_psar_ema-H4|XAUUSD", 7, -0.4), combo("st_kumo-H1|XAUUSD", 8, 0.2),
+            combo("lib_ha_trend-H4|XAUUSD", 22, 0.25), combo("lib_macd_signal-H1|XAUUSD", 29, -1.0),
+        )
+        val before = catalog.recommended()
+        bg.tradepulse24.engine.Forward.save(app.files.forward, bg.tradepulse24.engine.ForwardBook(catalog.dataEnd, combos, passAt = now - 3 * 3600,
+            doneAt = now - 3 * 3600 + 600, announced = mapOf("all" to before)))
+        check(app.catalog.recommended().toSet() == before.toSet()) { "примерът не мени кои са препоръчаните" }
+        check(app.catalog.forwardState("lib_macd_signal-H1|XAUUSD") == bg.tradepulse24.engine.Forward.State.WEAKER)
     }
 
     @After fun clock() { AppClock.fixed = null }
@@ -359,7 +390,24 @@ class ScreensTest {
         page("Стратегии")
         compose.onAllNodes(hasText("?") and androidx.compose.ui.test.hasClickAction())[0].performClick()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyCards() = shoot("phone-43-strategy-cards", Tab.SETTINGS, "за плюс след 30 сделки") { page("Стратегии"); scrollTo("filters") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyCards() = shoot("phone-43-strategy-cards", Tab.SETTINGS, "проверява се 22/30") { page("Стратегии"); scrollTo("filters") }
+
+    /** Проверката „от теста насам“ в картите: ясно по-слабата след теста и защо не е в препоръката. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyForward() =
+        shoot("phone-86-strategy-forward", Tab.SETTINGS, "по-слаба след теста") { page("Стратегии"); scrollTo("lib_macd_signal-H1|XAUUSD") }
+
+    /** Редът на проверката и препоръката с „🔭“ под всяка — до сбора на месец най-долу. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategiesForwardLine() =
+        shoot("phone-87-strategies-forward", Tab.SETTINGS, "Провери сега") {
+            page("Стратегии"); compose.onAllNodesWithText("Общо ≈", substring = true)[0].performScrollTo(); compose.waitForIdle()
+        }
+
+    /** „?“ до „Провери сега“ — какво е проверката „от теста насам“. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneForwardHelp() =
+        shoot("phone-88-forward-help", Tab.SETTINGS, "чиста проверка", dialog = true) {
+            page("Стратегии")
+            compose.onAllNodes(hasText("?") and androidx.compose.ui.test.hasClickAction())[1].performClick()
+        }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCompareMine() = settings { it.copy(tradeStyle = "swing", selected = setOf("lib_ha_trend-H4|XAUUSD", "lib_supertrend_ema-H4|USDJPY", "lib_bb_revert-H4|USDJPY")) }.let {
         shoot("phone-44-compare-mine", Tab.SETTINGS, "Твоят избор") { page("Стратегии") }
     }
@@ -582,7 +630,7 @@ class ScreensTest {
             compose.onAllNodesWithText("Цел 1 (по желание)", substring = true)[0].performScrollTo()
         }
     }
-    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletStrategies() = shoot("tablet-6-strategies", Tab.SETTINGS, "Препоръката, от най-вероятната") { page("Стратегии") }
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletStrategies() = shoot("tablet-6-strategies", Tab.SETTINGS, "Препоръката — първо") { page("Стратегии") }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletAccounts() = shoot("tablet-5-accounts", Tab.ACCOUNTS, "Моите правила")
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = v7().let { shoot("tablet-1-signals", Tab.SIGNALS, "Кой е най-добър сега") }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletNews() = shoot("tablet-2-news", Tab.NEWS, "Нови работни места")

@@ -68,6 +68,8 @@ class AppFiles(val root: File) {
     val update = File(root, "update.json")
     val trades = File(root, "trades.json")
     val accounts = File(root, "accounts.json")
+    /** Проверката „от теста насам“ (Forward). */
+    val forward = File(root, "forward.json")
     val store = PriceStore(root)
 
     init { root.mkdirs() }
@@ -86,6 +88,8 @@ class AppFiles(val root: File) {
     fun saveTrades(book: TradeBook) = MyTrades.save(trades, book)
     fun accounts(): AccountBook = Prop.load(accounts)
     fun saveAccounts(book: AccountBook) = Prop.save(accounts, book)
+    fun forward(): ForwardBook = Forward.load(forward)
+    fun saveForward(book: ForwardBook) = Forward.save(forward, book)
 }
 
 /**
@@ -96,7 +100,8 @@ class Cycle(
     private val files: AppFiles,
     private val http: Http,
     private val keys: Keys,
-    private val catalog: Catalog,
+    /** Каталогът от приложението; в цикъла се допълва с проверката „от теста насам“ от телефона (forward.json). */
+    private val base: Catalog,
     private val engine: SharedEngine,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) {
@@ -105,14 +110,19 @@ class Cycle(
     private var settings = files.settings()
     private val ai by lazy { aiClient(http, keys, files, settings, sleep) }
 
-    suspend fun run(now: Long, force: Boolean = false): CycleReport = LOCK.withLock { withContext(Dispatchers.IO) { runLocked(now, force) } }
+    /** forwardNow — проверката „от теста насам“ за всички стратегии сега (бутонът в „Стратегии“), а не на части. */
+    suspend fun run(now: Long, force: Boolean = false, forwardNow: Boolean = false): CycleReport =
+        LOCK.withLock { withContext(Dispatchers.IO) { runLocked(now, force, forwardNow) } }
 
-    private suspend fun runLocked(now: Long, force: Boolean): CycleReport {
+    private suspend fun runLocked(now: Long, force: Boolean, forwardNow: Boolean): CycleReport {
         if (Migrate.run(files, now)) settings = files.settings()
         var state = files.cycleState()
         val errors = ArrayList<String>()
         val out = ArrayList<Announcement>()
         val quiet = settings.quiet(now)
+        // Проверката „от теста насам“ (Forward) мени шанса и препоръката — сигналите, известията и „следвам препоръчаните“ са по нея.
+        var forward = Forward.forCatalog(files.forward(), base)
+        val catalog = base.withForward(forward)
         val selection = settings.selection(catalog)
         val items = catalog.items(selection)
         // Цените — и за инструментите на отворените ми сделки (стратегията може вече да не е избрана, а сделката се следи),
@@ -123,6 +133,10 @@ class Cycle(
         // Индекс или петрол: печалбата може да е в друга валута по договора при брокера (на сделката или запомнения).
         fun specs(p: String) = (openAtStart.filter { it.pair == p }.mapNotNull { it.spec } + listOfNotNull(settings.contract(p))).distinct()
         val pairs = wanted + wanted.flatMap { p -> Risk.needs(p, currencies) + specs(p).flatMap { Risk.needs(p, currencies, it) } }
+        // Проверката „от теста насам“: веднъж на ден всички одобрени комбинации и избраните. Тогава се обновяват и цените на
+        // инструментите им (иначе се обновяват само следените) — новите свещи са нужни, за да има нови сделки.
+        val pool = Forward.pool(catalog, selection)
+        val forwardStart = pool.isNotEmpty() && forward.queue.isEmpty() && (forwardNow || Forward.due(forward, now))
 
         fun announce(a: Announcement) {
             if (state.announced.containsKey(a.key)) return
@@ -142,7 +156,8 @@ class Cycle(
         // 1. Цени
         val priceSources = settings.prices(keys)
         val prices = if (priceSources.isNotEmpty() && pairs.isNotEmpty()) runCatching {
-            PriceUpdater(files.store, http, priceSources.associateWithTo(LinkedHashMap()) { keys.get(it) }, sleep, settings.oandaLive).update(now, force, pairs)
+            PriceUpdater(files.store, http, priceSources.associateWithTo(LinkedHashMap()) { keys.get(it) }, sleep, settings.oandaLive)
+                .update(now, force || forwardStart, if (forwardStart) pairs + pool.values.flatten() else pairs)
         }.onFailure { errors.add("Цени: " + (it.message ?: it.javaClass.simpleName)) }.getOrNull()
         else {
             if (priceSources.isEmpty()) errors.add(if (keys.hasPrices) "Всички източници на цени с ключ са изключени (Настройки → Цени и графики)." else "Няма ключ за цени (Tiingo, Twelve Data или OANDA) — сигналите се смятат по старите данни.")
@@ -185,6 +200,30 @@ class Cycle(
             }
         } else if (items.isEmpty()) {
             writeAtomic(files.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now)))
+        }
+
+        // 2в. Проверка „от теста насам“ (Forward): по Forward.CHUNK стратегии на цикъл, докато мине целият списък.
+        if (forwardStart) forward = forward.copy(queue = pool.keys.sorted(), passAt = now, errors = emptyList())
+        if (forward.queue.isNotEmpty()) {
+            val take = if (forwardNow) forward.queue.size else Forward.CHUNK
+            try {
+                val chunk = forward.queue.take(take).mapNotNull { id -> pool[id]?.let { id to it } }.toMap()
+                if (chunk.isNotEmpty()) forward = Forward.merge(forward, engine.use { it.forward(now, files.store, chunk, Forward.start(forward.since)) }, catalog)
+            } catch (e: Throwable) {
+                errors.add("Проверка занапред: " + (e.message ?: e.javaClass.simpleName))
+            }
+            forward = forward.copy(queue = forward.queue.drop(take))
+            if (forward.queue.isEmpty()) {
+                forward = forward.copy(doneAt = now)
+                // Препоръката следва проверката: известие, когато се промени (първия път само се запомня).
+                val style = settings.tradeStyle
+                val fresh = base.withForward(forward)
+                val now2 = fresh.recommended(style)
+                val before = forward.announced[style]
+                if (before != null) Forward.change(before, now2, fresh, settings.selected == null, now)?.let { announce(it) }
+                forward = forward.copy(announced = forward.announced + (style to now2))
+            }
+            files.saveForward(forward)
         }
 
         val quotesNow = files.store.state().quotes

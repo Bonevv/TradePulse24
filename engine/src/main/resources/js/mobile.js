@@ -65,6 +65,33 @@
     return JSON.stringify({ now: input.now, market: FX.marketStatus(input.now), signals, errors, holds: held });
   };
 
+  /** Проверка „от теста насам“: приключилите сделки със сигнал след since (без него; краят на теста) по свещите в телефона.
+      input: { now, since, prices, items: [{ id, pairs }] } → { results: [{ key, from, last, trades: [[сигнал, изход, посока, R, R при стрес]] }] }.
+      from — преди него индикаторите още „загряват“ (първите 300 свещи); по-старите сделки телефонът пази от предишни проверки. */
+  TP.forward = function (text) {
+    const input = JSON.parse(text), since = input.since || 0;
+    const engine = new FX.Engine(input.prices || {}, {}, {}).build(input.now);
+    const results = [], errors = [];
+    for (const item of input.items || []) {
+      const [key, tf] = split(item.id), strat = strategies[key];
+      if (!strat || !strat.tfs.includes(tf)) { errors.push("Няма стратегия " + item.id); continue; }
+      const pairs = (item.pairs || []).filter((p) => engine.get(p, tf));
+      if (!pairs.length) continue;
+      try {
+        const res = engine.trades(strat, tf, pairs);
+        for (const pair of pairs) {
+          const s = engine.get(pair, tf);
+          const own = res.trades.filter((t) => t.pair === pair && t.status === "closed" && t.signal_time > since && Number.isFinite(t.r) && Number.isFinite(t.exit_time));
+          results.push({ key: item.id + "|" + pair, from: s.t[Math.min(s.n - 1, 300)] + s.sec, last: s.t[s.n - 1] + s.sec,
+            trades: own.map((t) => [t.signal_time, t.exit_time, t.dir === -1 ? -1 : 1, FX.round(t.r, 3), FX.round(FX.stressR(t), 3)]) });
+        }
+      } catch (error) {
+        errors.push(item.id + ": " + (error && error.message ? error.message : String(error)));
+      }
+    }
+    return JSON.stringify({ now: input.now, since, results, errors });
+  };
+
   /* ---------------------------------------------------------- графика на сигнала */
   // Индикаторите, които се рисуват върху цената (осцилаторите като RSI са в друг мащаб — те са в отделно поле отдолу).
   const OVERLAY = { ema: 1, sma: 1, kama: 1, bb: 1, keltner: 1, donchian: 1, st: ["line"], ichi: 1, ut: 1, chandelier: 1, ssl: 1 };

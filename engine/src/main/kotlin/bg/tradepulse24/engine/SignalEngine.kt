@@ -20,7 +20,7 @@ class SignalEngine private constructor(private val js: QuickJs, private val thre
 
     companion object {
         val FILES = listOf("fx-core", "fx-costs", "fx-indicators", "fx-series", "fx-backtest", "fx-strategies", "fx-builder", "fx-library",
-            "fx-candidates", "fx-book-candidates", "fx-revisions", "fx-catalog", "fx-new-candidates", "fx-evaluation", "fx-entry", "fx-engine",
+            "fx-candidates", "fx-book-candidates", "fx-revisions", "fx-catalog", "fx-new-candidates", "fx-v8-candidates", "fx-evaluation", "fx-entry", "fx-engine",
             "fx-news", "mobile")
 
         /** QuickJS работи на собствена нишка с голям стек — така дълбоките изчисления не удрят лимита на стека. */
@@ -99,6 +99,19 @@ class SignalEngine private constructor(private val js: QuickJs, private val thre
         sb.append("],\"keep\":[").append(keep.joinToString(",") { JSON.encodeToString(kotlinx.serialization.serializer<String>(), it) }).append("]}")
         val out = call("TP.run", sb.toString())
         return JSON.decodeFromString(SignalRun.serializer(), out)
+    }
+
+    /** Проверка „от теста насам“: приключилите сделки със сигнал след since (без него) за избраните стратегии × инструменти (TP.forward). */
+    suspend fun forward(now: Long, store: PriceStore, items: Map<String, List<String>>, since: Long): ForwardRun {
+        val pairs = items.values.flatten().toSortedSet()
+        val sb = prices(now, store, pairs)
+        sb.append(",\"since\":").append(since).append(",\"items\":[")
+        items.entries.forEachIndexed { i, (id, list) ->
+            if (i > 0) sb.append(',')
+            sb.append("{\"id\":").append(str(id)).append(",\"pairs\":[").append(list.joinToString(",") { str(it) }).append("]}")
+        }
+        sb.append("]}")
+        return JSON.decodeFromString(ForwardRun.serializer(), call("TP.forward", sb.toString()))
     }
 
     /** Превод на заглавия от календара: двойки [на български, обяснение]. */

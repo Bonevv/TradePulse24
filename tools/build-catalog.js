@@ -9,7 +9,7 @@ const root = path.resolve(__dirname, "..");
 const [pricesDir, outFile] = process.argv.slice(2);
 if (!pricesDir || !outFile) { console.error("Употреба: node tools/build-catalog.js <папка с цени> <catalog.json>"); process.exit(2); }
 const JS = ["fx-core", "fx-costs", "fx-indicators", "fx-series", "fx-backtest", "fx-strategies", "fx-builder", "fx-library", "fx-candidates",
-  "fx-book-candidates", "fx-revisions", "fx-catalog", "fx-new-candidates", "fx-evaluation", "fx-entry", "fx-engine"];
+  "fx-book-candidates", "fx-revisions", "fx-catalog", "fx-new-candidates", "fx-v8-candidates", "fx-evaluation", "fx-entry", "fx-engine"];
 const context = vm.createContext({ console, Date, Math, Number, Array, Set, Map, JSON, Object, String });
 context.self = context;
 for (const name of JS) vm.runInContext(fs.readFileSync(path.join(root, "engine/src/main/resources/js", name + ".js"), "utf8"), context, { filename: name + ".js" });

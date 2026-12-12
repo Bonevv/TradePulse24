@@ -43,9 +43,11 @@ object Guide {
 
     /**
      * edge — вероятност стратегията наистина да печели на инструмента (Odds); after — шанс за плюс след 30 сделки; win — дял печеливши
-     * в теста; ratio — колко пъти средната печалба е по-голяма от средната загуба; trades — сделки в теста.
+     * в теста; ratio — колко пъти средната печалба е по-голяма от средната загуба; trades — сделки в теста; forward — сделки след теста
+     * (проверката „от теста насам“), включени в шанса, и средният им R при стрес; confirmed — предварителната се потвърди след теста.
      */
-    data class Quality(val edge: Double?, val after: Double?, val win: Double?, val ratio: Double?, val trades: Int, val provisional: Boolean) {
+    data class Quality(val edge: Double?, val after: Double?, val win: Double?, val ratio: Double?, val trades: Int, val provisional: Boolean,
+                       val forward: Int = 0, val forwardAvg: Double? = null, val confirmed: Boolean = false) {
         val level: Level? get() = edge?.let(::chanceLevel)
         val pct: Int? get() = edge?.let(::pct)
         /** „шанс висок · 91%“ */
@@ -56,8 +58,9 @@ object Guide {
         val c = catalog.chance(key)
         val e = catalog.evalOf(key)
         val st = Payoff.stats(e)
+        val f = catalog.forwardOf(key)?.takeIf { it.n > 0 }
         return Quality(c?.edge, c?.after, e?.winRate?.let { it / 100 }, st?.takeIf { it.avgLoss > 0 }?.let { it.avgWin / it.avgLoss }, e?.trades ?: 0,
-            catalog.entry(key.substringBefore('|'))?.provisional == true)
+            catalog.entry(key.substringBefore('|'))?.provisional == true, f?.n ?: 0, f?.avgStress, catalog.forwardState(key) == Forward.State.CONFIRMED)
     }
 
     /** Какво значи процентът — за „Защо?“. */
@@ -73,7 +76,9 @@ object Guide {
         }
         sb.append(".")
         q.after?.let { sb.append(" Шанс да си на плюс след ${Odds.TRADES} сделки по нея: ${pct(it)}%.") }
-        if (q.provisional) sb.append(" Внимание: предварителна — правилата ѝ са добавени или променени след разглеждане на историята, процентът може да е завишен.")
+        if (q.forward > 0) sb.append(" В шанса са и ${q.forward} ${if (q.forward == 1) "сделка" else "сделки"} след края на теста (средно ${signedR(q.forwardAvg ?: 0.0)} при стрес).")
+        if (q.provisional) sb.append(if (q.confirmed) " Предварителна — правилата ѝ са добавени или променени след разглеждане на историята, но се потвърди със сделките след теста."
+            else " Внимание: предварителна — правилата ѝ са добавени или променени след разглеждане на историята, процентът може да е завишен.")
         return sb.toString()
     }
 

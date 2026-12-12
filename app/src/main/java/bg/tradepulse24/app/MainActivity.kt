@@ -17,6 +17,7 @@ import bg.tradepulse24.app.ui.AppScreen
 import bg.tradepulse24.app.ui.MainViewModel
 import bg.tradepulse24.app.ui.SEG_MINE
 import bg.tradepulse24.app.ui.SEG_NOW
+import bg.tradepulse24.app.ui.SettingsPage
 import bg.tradepulse24.app.ui.Tab
 import bg.tradepulse24.app.ui.TpTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +58,8 @@ class MainActivity : ComponentActivity() {
             "accounts" -> tab.value = Tab.ACCOUNTS
             "news" -> tab.value = Tab.NEWS
             "settings" -> tab.value = Tab.SETTINGS
+            // Промяна в препоръчаните (проверката „от теста насам“) — направо в Настройки → Стратегии.
+            "strategies" -> { vm?.openSettingsPage(SettingsPage.STRATEGIES.name); tab.value = Tab.SETTINGS }
         }
     }
 }

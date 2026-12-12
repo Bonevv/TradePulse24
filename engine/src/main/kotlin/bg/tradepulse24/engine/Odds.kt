@@ -19,16 +19,22 @@ object Odds {
     const val MIN_TRADES = 30
     /** „Шанс за плюс след … сделки“. */
     const val TRADES = 30
-    /** Препоръчани: поне такава вероятност, без „предварителните“, най-много PER_PAIR на инструмент и MAX общо (Catalog.recommended). */
+    /**
+     * Препоръчани (Catalog.recommended): поне такава вероятност; предварителните — само потвърдени от проверката занапред;
+     * най-много PER_PAIR на инструмент в дневната и толкова в суинг търговията и MAX общо.
+     */
     const val GOOD = 0.65
     const val PER_PAIR = 2
-    const val MAX = 8
+    const val MAX = 10
 
     /** Общото разпределение на „Шарп на сделка“: средно, разсейване на истинските стойности и броя тествани комбинации. */
     data class Prior(val mean: Double, val sd: Double, val tested: Int)
 
-    /** edge — вероятност истинският резултат да е над нулата; after — шанс за плюс след TRADES сделки; r — очакван R на сделка след свиването. */
-    data class Chance(val edge: Double, val after: Double, val r: Double)
+    /**
+     * edge — вероятност истинският резултат да е над нулата; after — шанс за плюс след TRADES сделки; r — очакван R на сделка след свиването
+     * (и сделките след теста, ако има); testR — същото само по теста; sd — разсейването на R; forward — колко сделки след теста са включени.
+     */
+    data class Chance(val edge: Double, val after: Double, val r: Double, val testR: Double = r, val sd: Double = 0.0, val forward: Int = 0)
 
     /** (Шарп на сделка със стрес, стандартна грешка, разсейване на R) — от средното R, t-статистиката и броя сделки. */
     private fun measure(e: PairEval): Triple<Double, Double, Double>? {
@@ -55,15 +61,30 @@ object Odds {
         return Prior(xs.indices.sumOf { w2[it] * xs[it].first } / w2.sum(), sqrt(tau2), xs.size)
     }
 
-    fun chance(e: PairEval, prior: Prior): Chance? {
+    /**
+     * Шансът по теста; с forward — и по сделките след теста (Forward). Те са чиста проверка и се добавят като нови наблюдения:
+     * всяка тежи колкото една сделка от теста в мярката „Шарп на сделка“. Прегледът на историята (първите 70% срещу последните 30%)
+     * не показва, че предимството на стратегиите се мени с времето повече от случайността, затова тестът не се „забравя“.
+     */
+    fun chance(e: PairEval, prior: Prior, forward: Forward.Stats? = null): Chance? {
         val (sharpe, se, sd) = measure(e) ?: return null
         val tau2 = prior.sd * prior.sd
         val b = se * se / (se * se + tau2)
-        val mean = b * prior.mean + (1 - b) * sharpe
-        val v = (1 - b) * se * se
+        val m1 = b * prior.mean + (1 - b) * sharpe
+        val v1 = (1 - b) * se * se
+        var mean = m1
+        var v = v1
+        var count = 0
+        val avg = forward?.avgStress
+        if (forward != null && forward.n > 0 && avg != null && sd > 0 && v1 > 0) {
+            count = forward.n
+            val w = 1 / v1 + count
+            mean = (m1 / v1 + count * (avg / sd)) / w
+            v = 1 / w
+        }
         val n = TRADES.toDouble()
         fun p(x: Double, s: Double) = if (s <= 0) (if (x > 0) 1.0 else 0.0) else phi(x / s)
-        return Chance(p(mean, sqrt(v)), p(n * mean, sqrt(n + n * n * v)), mean * sd)
+        return Chance(p(mean, sqrt(v)), p(n * mean, sqrt(n + n * n * v)), mean * sd, m1 * sd, sd, count)
     }
 
     /** Нормалното разпределение (грешка под 2·10⁻⁷). */
