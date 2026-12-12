@@ -26,18 +26,20 @@ class V61Test {
 
     @Test fun stopAndExitOfMySignalComeOnlyAsMyTrade() {
         val moved = open.copy(stop = 1.1000)
+        val closed = open.copy(status = "closed", reason = "tp1", r = 1.0, exitTime = now - 60)
         val book = TradeBook(open = listOf(trade()))
         // Сигналът, по който съм влязъл: общото „Нов стоп“ не идва — казва го „💼 Твоята сделка“.
         assertTrue(build(open, moved, book).isEmpty())
-        assertTrue(build(open, open.copy(status = "closed", reason = "tp1", r = 1.0, exitTime = now - 60), book).isEmpty())
-        // Без моя сделка: 📡 и „не правиш нищо“.
-        val (a, keys) = build(open, moved, TradeBook()).single()
-        assertTrue(a.title, a.title.startsWith("📡 Нов стоп"))
+        assertTrue(build(open, closed, book).isEmpty())
+        // Версия 7: без моя сделка преместеният стоп не се казва изобщо (не правиш нищо), а изходът е само в историята.
+        assertTrue(build(open, moved, TradeBook()).isEmpty())
+        val (a, keys) = build(open, closed, TradeBook()).single()
+        assertTrue(a.title, a.title.startsWith("📡 Изход"))
         assertTrue(a.body, a.body.contains("Нямаш сделка по него — не правиш нищо"))
-        assertTrue(a.speech, a.speech.contains("Нямаш сделка по него"))
-        assertTrue(a.about.isEmpty()); assertFalse(a.mine); assertEquals(listOf("sig:a:stop:1.1"), keys)
+        assertFalse(a.notify); assertFalse(a.speak)
+        assertTrue(a.about.isEmpty()); assertFalse(a.mine); assertEquals(listOf("sig:a:closed"), keys)
         // Сделка на същия инструмент, но по друг сигнал — не се засяга.
-        val other = build(open, moved, TradeBook(open = listOf(trade(signal = "z", strategy = "EMA")))).single().first
+        val other = build(open, closed, TradeBook(open = listOf(trade(signal = "z", strategy = "EMA")))).single().first
         assertTrue(other.body, other.body.contains("(твоята покупка EUR/USD е по друг сигнал)"))
         assertTrue(other.title.startsWith("📡"))
     }
@@ -46,20 +48,22 @@ class V61Test {
         val sell = Signal("b", "s2-H1", strategyName = "Връщане", pair = "EURUSD", pairName = "EUR/USD", tf = "H1", tfLabel = "1 час", status = "pending",
             signalTime = now - 300, orders = listOf(Order(-1, entry = 1.0990, stop = 1.1010, tp1 = 1.0950)))
         val book = TradeBook(open = listOf(trade(id = "t9", signal = "z", strategy = "EMA")))
-        val (a, _) = SignalNews.build(emptyList(), listOf(sell), now, Settings(), emptyMap(), trades = book) { false }.single()
-        assertTrue(a.title, a.title.startsWith("💼 Нов сигнал"))
-        assertTrue(a.body, a.body.contains("Внимание: срещу твоята покупка EUR/USD (EMA)"))
+        val quotes = mapOf("EURUSD" to Quote(1.1000, now), "XAUUSD" to Quote(2000.0, now))
+        val (a, _) = SignalNews.build(emptyList(), listOf(sell), now, Settings(), quotes, trades = book) { false }.single()
+        assertTrue(a.title, a.title.startsWith("💼 EUR/USD · ПРОДАЙ"))
+        assertTrue(a.body, a.body.startsWith("⚠ Имаш сделка в обратната посока — не отваряй и двете"))
+        assertTrue(a.body, a.body.contains("Имаш покупка EUR/USD (EMA) — този сигнал е срещу нея"))
         assertEquals(listOf("t9"), a.about); assertTrue(a.mine)
         // В същата посока — за риска; на друг инструмент — нищо.
         val buy = sell.copy(orders = listOf(Order(1, entry = 1.1010, stop = 1.0990, tp1 = 1.1050)))
-        val same = SignalNews.build(emptyList(), listOf(buy), now, Settings(), emptyMap(), trades = book) { false }.single().first
-        assertTrue(same.body, same.body.contains("в същата посока — две сделки удвояват риска"))
-        val gold = SignalNews.build(emptyList(), listOf(sell.copy(pair = "XAUUSD", pairName = "XAU/USD")), now, Settings(), emptyMap(), trades = book) { false }.single().first
-        assertTrue(gold.title.startsWith("📡")); assertTrue(gold.about.isEmpty())
-        // Вход по сигнала, по който вече съм влязъл (на чакащата поръчка) — 💼.
+        val same = SignalNews.build(emptyList(), listOf(buy), now, Settings(), quotes, trades = book) { false }.single().first
+        assertTrue(same.body, same.body.contains("Вече имаш покупка EUR/USD (EMA) — втора сделка удвоява риска"))
+        val gold = SignalNews.build(emptyList(), listOf(sell.copy(pair = "XAUUSD", pairName = "XAU/USD", orders = listOf(Order(-1, entry = 1995.0, stop = 2005.0, tp1 = 1980.0)))),
+            now, Settings(), quotes, trades = book) { false }.single().first
+        assertTrue(gold.title, gold.title.startsWith("📡")); assertTrue(gold.about.isEmpty())
+        // Вход по сигнала, по който вече съм влязъл (на чакащата поръчка) — казва го известието за сделката, общото не идва.
         val pending = open.copy(status = "pending", fillPrice = null, fillTime = null, orders = listOf(Order(1, entry = 1.1000, stop = 1.0950, tp1 = 1.1050)))
-        val fill = build(pending, open, TradeBook(open = listOf(trade()))).single().first
-        assertTrue(fill.title, fill.title.startsWith("💼 Вход")); assertTrue(fill.body.contains("Имаш сделка по този сигнал")); assertEquals(listOf("t1"), fill.about)
+        assertTrue(build(pending, open, TradeBook(open = listOf(trade()))).isEmpty())
     }
 
     @Test fun myTradeAlertsSayItIsMine() {
@@ -69,7 +73,8 @@ class V61Test {
         val (_, out) = MyTrades.check(TradeBook(open = listOf(t)), emptyMap(), listOf(s), now, true)
         val a = out.single()
         assertTrue(a.title, a.title.startsWith("💼 Твоята сделка · нов стоп"))
-        assertTrue(a.body, a.body.contains("твоят стоп остава 1,095")); assertTrue(a.body.contains("„Следвай стратегията“"))
+        assertTrue(a.body, a.body.contains("твоят стоп остава 1,095")); assertTrue(a.body.contains("премести и ти стопа на входа"))
+        assertTrue(a.key, a.key.endsWith(":stop:be"))
         assertTrue(a.speech, a.speech.startsWith("Твоята сделка: стратегията премести стопа"))
         assertEquals(listOf("t1"), a.about)
         // „Следвай стратегията“ без автоматичното следене — местиш го ти.

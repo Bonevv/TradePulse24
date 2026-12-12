@@ -89,6 +89,10 @@ class EngineTest {
         assertTrue(run.signals.all { it.pair in Instruments.KEYS && it.signalTime <= now })
         for (s in run.signals.filter { it.status == "pending" }) assertTrue(s.id, s.orders.isNotEmpty() && s.orders.all { it.stop != null && it.entry != null })
         for (s in run.signals.filter { it.status == "open" }) assertTrue(s.id, s.fillPrice != null && s.stop != null)
+        // Колко държи всяка стратегия (Версия 7, „☀ Дневна · обикновено ~5 ч“): от приключилите сделки по свещите в телефона.
+        assertTrue(run.holds.isNotEmpty())
+        for (h in run.holds) assertTrue(h.toString(), h.n > 0 && h.median in 1..h.p75 && h.weekend in 0.0..1.0)
+        assertTrue("ключът е като на сигнала", run.holds.any { h -> run.signals.any { it.key == h.key } })
         // Повторното изчисление със същите данни дава същия резултат.
         val again = engine.run(now, store, items)
         assertEquals(run.signals.map { it.id to it.status }, again.signals.map { it.id to it.status })

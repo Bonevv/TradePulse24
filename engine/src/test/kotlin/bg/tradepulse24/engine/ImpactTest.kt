@@ -55,9 +55,8 @@ class ImpactTest {
         val usd = ev("USD", "CPI m/m", now + 40 * 60, "0.3%")
         assertTrue(Impact.forSignal(buyUsdCad, usd)!!.contains("USD/CAD ↑ — в полза на покупката"))
         assertNull(Impact.forSignal(buyUsdCad, ev("EUR", "CPI y/y", now, "2%")))
-        val w = Impact.warnings(buyUsdCad, listOf(cad, usd.copy(impact = "low")), now)
-        assertEquals(1, w.size)
-        assertTrue(w[0].text, w[0].text.startsWith("След 40 мин: CAD Employment Change — по-добри данни за CAD"))
+        // Маловажната новина не е „важна“ за инструмента — не се казва.
+        assertEquals(listOf(cad), Impact.relevant("USDCAD", listOf(cad, usd.copy(impact = "low"))))
         // След резултата: по-добре за CAD → срещу покупката.
         val done = cad.copy(time = now - 300, actual = "60K")
         assertEquals("Излезе по-добре за CAD → USD/CAD ↓ — срещу покупката.", Impact.forSignal(buyUsdCad, done))

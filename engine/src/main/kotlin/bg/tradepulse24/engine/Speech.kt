@@ -65,27 +65,6 @@ object Speech {
         }
     }
 
-    private fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
-
-    /** Няколко събития за един инструмент в едно съобщение. speak решава кои части да се изговорят. */
-    fun group(events: List<SignalEvent>, now: Long, extra: (SignalEvent) -> String, speak: (SignalEvent) -> Boolean): Text {
-        val first = events.first().signal
-        val name = first.pairName.ifEmpty { first.pair }
-        val news = events.filterIsInstance<SignalEvent.New>()
-        val buys = news.count { it.signal.direction > 0 }; val sells = news.count { it.signal.direction < 0 }; val both = news.size - buys - sells
-        val parts = ArrayList<String>()
-        if (news.isNotEmpty()) parts.add(count(news.size, "нов сигнал", "нови сигнала") + listOfNotNull(
-            buys.takeIf { it > 0 }?.let { "$it за покупка" }, sells.takeIf { it > 0 }?.let { "$it за продажба" }, both.takeIf { it > 0 }?.let { "$it в двете посоки" }).joinToString(", ", " (", ")"))
-        val others = events.size - news.size
-        if (others > 0) parts.add(count(others, "промяна", "промени"))
-        val title = "$name · " + parts.joinToString(" · ")
-        val body = events.joinToString("\n") { e -> "• " + event(e, now, extra(e)).body }
-        val conflict = buys > 0 && sells > 0
-        val spoken = events.filter(speak).joinToString(" ") { e -> event(e, now, extra(e)).speech.replace("Нов сигнал за $name.", "Нов сигнал.").replace(" за $name", "") }
-        val intro = "$name: " + parts.joinToString(" и ") + "." + if (conflict) " Внимание: сигналите са в различни посоки." else ""
-        return Text(title, (if (conflict) "⚠ Сигнали в различни посоки\n" else "") + body, if (spoken.isBlank()) "" else "$intro $spoken")
-    }
-
     private fun eventName(e: CalendarEvent) = e.titleBg.ifEmpty { e.title }
 
     /** Сигналите, които новината засяга (текущите, по валутите на инструмента). */

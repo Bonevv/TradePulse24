@@ -29,6 +29,7 @@ import bg.tradepulse24.engine.Results
 
 /** Страниците на Настройки: начален списък с категории, всяка се отваря отделно. */
 internal enum class SettingsPage(val icon: String, val title: String, val tint: Color, val guide: Guide?) {
+    STRATEGIES("📊", "Стратегии", Gold, null),
     KEYS("🔑", "Ключове", Warn, Guides.KEYS),
     PRICES("📈", "Цени и графики", Buy, Guides.PRICES),
     CALENDAR("📅", "Календар", Info, Guides.CALENDAR),
@@ -47,6 +48,11 @@ private fun summary(page: SettingsPage, state: UiState): Summary {
     val s = state.settings
     val keys = state.keyset()
     return when (page) {
+        SettingsPage.STRATEGIES -> state.selection.size.let { n ->
+            val style = when (s.tradeStyle) { "day" -> " · само дневни"; "swing" -> " · само суинг"; else -> "" }
+            if (n == 0) Summary("Не следиш нито една — няма да има сигнали", Warn)
+            else Summary("Следиш $n · кои дават сигнали и с какъв шанс$style")
+        }
         SettingsPage.KEYS -> {
             val saved = (Secrets.ALL - Secrets.GITHUB).count { state.keys[it] == true }
             if (!keys.hasPrices) Summary("Няма ключ за цени — нужен е поне един", Warn) else Summary("$saved запазени · криптирани само в телефона")
@@ -81,6 +87,7 @@ private fun summary(page: SettingsPage, state: UiState): Summary {
 internal fun SettingsHome(state: UiState, open: (SettingsPage) -> Unit) {
     Text("Настройки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
     Hint("Всеки избор има „?“ с пълно описание: цена, как се включва, какво да очакваш и с кое се комбинира.")
+    Group("Търговия", listOf(SettingsPage.STRATEGIES), state, open)
     Group("Източници на данни", listOf(SettingsPage.KEYS, SettingsPage.PRICES, SettingsPage.CALENDAR, SettingsPage.RESULTS, SettingsPage.FEEDS, SettingsPage.AI), state, open)
     Group("Приложение", listOf(SettingsPage.VOICE, SettingsPage.ALERTS, SettingsPage.UPDATES, SettingsPage.STATUS), state, open)
 }

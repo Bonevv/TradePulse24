@@ -81,6 +81,11 @@ data class MyTrade(
     val unclear: Boolean = false,
     /** Цената отвори с прескок отвъд стопа: затворена на цената след прескока. */
     val gap: Boolean = false,
+    /**
+     * Указанията при брокера, които чакат „✅ Направих го“ (Guide.forTrade): MyTrades.TODO_LEVELS — сложи стоп и цел,
+     * TODO_STOP — премести стопа на stop, TODO_PART + k — затвори частта на цел k + 1.
+     */
+    val todo: List<String> = emptyList(),
 ) {
     val open: Boolean get() = status == "open"
     /** Лотовете при входа — заедно с частично затворените. */
@@ -109,8 +114,50 @@ data class MyTrade(
     }
 }
 
+/**
+ * Поръчка, сложена при брокера по сигнал („✅ Сложих поръчката“): чака цената да стигне входа. Стигне ли го (по 15-минутните свещи
+ * и цената) — става моя отворена сделка; отмени ли я стратегията, изтече ли или мине ли моментът — казвам да я изтриеш при брокера.
+ */
 @Serializable
-data class TradeBook(val open: List<MyTrade> = emptyList(), val closed: List<MyTrade> = emptyList()) {
+data class MyOrder(
+    val id: String,
+    val signalId: String,
+    val strategy: String,
+    val strategyName: String,
+    val pair: String,
+    val pairName: String,
+    val tf: String = "",
+    val tfLabel: String = "",
+    val dir: Int,
+    /** stop или limit. */
+    val type: String,
+    val entry: Double,
+    val lots: Double,
+    val stop: Double? = null,
+    val tp1: Double? = null,
+    val tp2: Double? = null,
+    val placedAt: Long,
+    /** Докога важи поръчката на стратегията (null — без срок). */
+    val validUntil: Long? = null,
+    val currency: String = "USD",
+    val note: String = "",
+    val account: String? = null,
+    val accountName: String = "",
+    val paper: Boolean = false,
+    val suggestedLots: Double? = null,
+    val riskPct: Double? = null,
+    val overrode: Boolean = false,
+    /** Като сделка: „Следвай стратегията“ (нивата са нейните) или моите нива. */
+    val follow: Boolean = true,
+    /** Изпратените напомняния (news:…), за да не се повтарят. */
+    val alerts: List<String> = emptyList(),
+) {
+    /** „Buy Stop“, „Sell Limit“. */
+    val name: String get() = (if (dir > 0) "Buy " else "Sell ") + if (type == "limit") "Limit" else "Stop"
+}
+
+@Serializable
+data class TradeBook(val open: List<MyTrade> = emptyList(), val closed: List<MyTrade> = emptyList(), val orders: List<MyOrder> = emptyList()) {
     /** Обобщение на приключилите истински сделки: брой, печеливши, сума в пари, сума в R. */
     fun totals(): Totals = totals(closed.filter { !it.paper })
     /** Отделно — сделките на хартия. */
@@ -132,6 +179,10 @@ object MyTrades {
         "signal" to "изход на стратегията", "time" to "часа на стратегията", "manual" to "ръчно")
     /** Причините, от които се избира при ръчно затваряне и поправка. */
     val MANUAL = listOf("tp1", "tp2", "sl", "signal", "manual")
+    /** Указанията, които чакат „✅ Направих го“ (MyTrade.todo). */
+    const val TODO_LEVELS = "levels"
+    const val TODO_STOP = "stop"
+    const val TODO_PART = "part:"
     /** Сделка без сигнал („＋ Добави сделка“): стратегията ѝ и името в историята и прегледите. */
     const val NO_SIGNAL = "own"
     const val NO_SIGNAL_NAME = "Без сигнал"
@@ -201,6 +252,154 @@ object MyTrades {
     fun update(book: TradeBook, t: MyTrade) = book.copy(open = book.open.map { if (it.id == t.id) t else it }, closed = book.closed.map { if (it.id == t.id) t else it })
 
     fun delete(book: TradeBook, id: String) = book.copy(open = book.open.filter { it.id != id }, closed = book.closed.filter { it.id != id })
+
+    /**
+     * „✅ Направих го“: указанието key е изпълнено при брокера (от todo — маха се; новина, уикенд — помни се в alerts като ack:key).
+     * Същото за поръчка („Оставям я“ преди новина).
+     */
+    fun ack(book: TradeBook, id: String, key: String): TradeBook {
+        if (book.orders.any { it.id == id }) return book.copy(orders = book.orders.map { if (it.id == id) it.copy(alerts = it.alerts - "ack:$key" + "ack:$key") else it })
+        val t = book.open.firstOrNull { it.id == id } ?: return book
+        return update(book, if (key in t.todo) t.copy(todo = t.todo - key) else t.copy(alerts = t.alerts - "ack:$key" + "ack:$key"))
+    }
+
+    /**
+     * „✅ Преместих го“ (преди новина): стопът е на входа и при брокера, и в дневника. При „Следвай стратегията“ остава следването,
+     * но стоп на входа или на печалба не се връща назад към стопа на стратегията (виж track).
+     */
+    fun breakeven(book: TradeBook, id: String, key: String): TradeBook {
+        val t = book.open.firstOrNull { it.id == id } ?: return book
+        return ack(update(book, t.copy(stop = t.entry, alerts = t.alerts - "sl")), id, key)
+    }
+
+    // ——— Поръчки, сложени при брокера ———
+
+    /**
+     * „✅ Сложих поръчката“ по сигнал: посока, вид (stop/limit), вход, лот и нивата. validUntil — докога важи поръчката на стратегията
+     * (за поръчка на стратегията — нейният срок; за „изчакай връщане“ при отворена сделка — без срок).
+     */
+    fun place(signal: Signal, dir: Int, type: String, entry: Double, lots: Double, stop: Double?, tp1: Double?, tp2: Double?, now: Long, currency: String,
+              note: String = "", account: PropAccount? = null, suggested: Double? = null, riskPct: Double? = null, overrode: Boolean = false, follow: Boolean = true): MyOrder =
+        MyOrder(Calendar.id(signal.id, "order$dir" + (account?.id ?: ""), now), signal.id, signal.strategy, signal.strategyName, signal.pair,
+            signal.pairName.ifEmpty { Instruments.get(signal.pair)?.name ?: signal.pair }, signal.tf, signal.tfLabel, dir, if (type == "limit") "limit" else "stop",
+            entry, lots, stop, tp1, tp2, now, signal.validUntil.takeIf { signal.status == "pending" }, account?.currency ?: currency, note, account?.id,
+            account?.name.orEmpty(), account?.paper == true, suggested, riskPct, overrode, follow)
+
+    /** Видът на поръчката по нивото спрямо цената: над цената покупката е Stop, под нея — Limit (за продажба — обратно). */
+    fun orderType(dir: Int, entry: Double, price: Double?, fallback: String = "stop"): String =
+        if (price == null) fallback else if ((entry - price) * dir > 0) "stop" else "limit"
+
+    fun addOrder(book: TradeBook, o: MyOrder) = book.copy(orders = listOf(o) + book.orders)
+
+    fun deleteOrder(book: TradeBook, id: String) = book.copy(orders = book.orders.filter { it.id != id })
+
+    /**
+     * Поръчката като отворена сделка: вход price в at. „Следвай стратегията“ остава: докато сигналът е чакащ, се следят нивата на поръчката
+     * (те са нейните), а щом стратегията влезе — нейните стоп, части и изход. Частите ѝ, затворени преди входа, не се броят.
+     */
+    fun fromOrder(o: MyOrder, price: Double, at: Long, signal: Signal? = null): MyTrade =
+        MyTrade(Calendar.id(o.id, "trade", at), o.signalId, o.strategy, o.strategyName, o.pair, o.pairName, o.tf, o.tfLabel, o.dir, price, o.lots, o.stop, o.tp1, o.tp2, at,
+            o.stop?.let { abs(price - it) }?.takeIf { it > 0 }, signal?.stop?.takeIf { signal.status == "open" }, o.currency, o.note, account = o.account,
+            accountName = o.accountName, paper = o.paper, suggestedLots = o.suggestedLots, riskPct = o.riskPct, overrode = o.overrode, follow = o.follow,
+            doneParts = signal?.parts?.indices?.filter { signal.parts[it].px != null }.orEmpty())
+
+    /** Другата поръчка по същия сигнал в същата сметка (двете посоки): щом едната се изпълни, другата се трие. */
+    fun siblings(book: TradeBook, o: MyOrder): List<MyOrder> = book.orders.filter { it.id != o.id && it.signalId == o.signalId && it.account == o.account && it.dir != o.dir }
+
+    /** „✅ Изпълни се“ — поръчката стана сделка при брокера на price. Другата поръчка по сигнала (в обратната посока) се маха — изтрий я и ти. */
+    fun fill(book: TradeBook, id: String, price: Double, at: Long, signal: Signal? = null): TradeBook {
+        val o = book.orders.firstOrNull { it.id == id } ?: return book
+        val gone = siblings(book, o).map { it.id }.toSet() + id
+        return add(book.copy(orders = book.orders.filter { it.id !in gone }), fromOrder(o, price, at, signal))
+    }
+
+    /** Цената стига входа на поръчката в свещта (o, h, l): цената на изпълнение (при прескок — отварянето) или null. */
+    fun touch(o: MyOrder, open: Double, high: Double, low: Double): Double? {
+        val up = (o.dir > 0) == (o.type == "stop")
+        return if (up) { if (high >= o.entry) maxOf(o.entry, open) else null } else { if (low <= o.entry) minOf(o.entry, open) else null }
+    }
+
+    /**
+     * Проверка на поръчките при всяко обновяване: изпълнена (по 15-минутните свещи след слагането и по цената) → моя сделка;
+     * стратегията я отмени, излезе или изтече → „изтрий я при брокера“; важна новина до NEWS_LEAD мин и поръчката е близо до цената → съвет.
+     * bars — 15-минутните свещи на инструмента; move — колко мести новината (Chance), за съвета.
+     */
+    fun orders(book: TradeBook, quotes: Map<String, Quote>, signals: List<Signal>, now: Long, speak: Boolean, events: List<CalendarEvent> = emptyList(),
+               moves: List<Chance.NewsMove> = emptyList(), bars: (String) -> List<Bar> = { emptyList() }): Pair<TradeBook, List<Announcement>> {
+        if (book.orders.isEmpty()) return book to emptyList()
+        val byId = signals.associateBy { it.id }
+        val out = ArrayList<Announcement>()
+        var next = book
+        val cache = HashMap<String, List<Bar>>()
+        // Изпълнена: първата свещ, започнала след слагането, която стига входа; после цената сега.
+        fun fillOf(o: MyOrder): Pair<Double, Long>? {
+            for (b in cache.getOrPut(o.pair) { bars(o.pair) }) {
+                if (b.time < o.placedAt) continue
+                touch(o, b[1], b[2], b[3])?.let { return it to min(now, b.time + 900) }
+            }
+            val q = quotes[o.pair] ?: return null
+            if (q.time < o.placedAt || now - q.time > 3 * 3600) return null
+            return touch(o, q.price, q.price, q.price)?.let { it to q.time }
+        }
+        val fills = book.orders.associate { it.id to fillOf(it) }
+        // По реда на изпълнение: от двете поръчки по един сигнал печели тази, която цената стига първа.
+        for (o in book.orders.sortedBy { fills[it.id]?.second ?: Long.MAX_VALUE }) {
+            val s = byId[o.signalId]
+            fun px(v: Double?) = Speech.price(v, o.pair)
+            val head = "${o.name} ${Speech.r(o.lots)} лота на ${px(o.entry)}"
+            val levels = listOfNotNull(o.stop?.let { "стоп ${px(it)}" }, (o.tp2.takeIf { o.tp1 != null && o.follow } ?: o.tp1 ?: o.tp2)?.let { "цел ${px(it)}" }).joinToString(", ")
+            val who = if (o.paper) " Поръчка на хартия" else " Твоята поръчка"
+            val fill = fills[o.id]
+            val q = quotes[o.pair]
+            val ended = when {
+                s == null -> "сигналът вече не е в списъка (стратегията е махната или сигналът е сменен)"
+                s.status == "cancelled" -> if (s.reason == "expired") "изтече в ${MarketTime.label(s.exitTime ?: now, now)}" else "стратегията я отмени"
+                s.status == "closed" && fill == null -> "стратегията вече излезе от тази сделка"
+                o.validUntil != null && now > o.validUntil && fill == null -> "изтече в ${MarketTime.label(o.validUntil, now)}"
+                else -> null
+            }
+            // Отмяната преди изпълнението печели: ако е изпълнена по-рано — сделка.
+            val endedAt = s?.exitTime ?: o.validUntil ?: now
+            val f = fill
+            if (f != null && (ended == null || f.second <= endedAt)) {
+                val (price, at) = f
+                if (next.orders.none { it.id == o.id }) continue   // вече махната като другата поръчка на изпълнена
+                val t = fromOrder(o, price, at, s)
+                val others = siblings(next, o)
+                next = add(next.copy(orders = next.orders.filter { it.id != o.id && it !in others }), t)
+                val rest = if (others.isEmpty()) "" else " Изтрий другата поръчка (" + others.joinToString { "${it.name} на ${px(it.entry)}" } + ") при брокера — тук я махнах."
+                out.add(Announcement("order:${o.id}:fill", "trade", now, "${MyNews.MINE}$who · ${o.pairName} се изпълни",
+                    "$head се изпълни (по цените, които виждам — ${MarketTime.label(at, now)}). Следя сделката: $levels.$rest Ако при брокера не се е изпълнила — изтрий я в „Моите сделки“.",
+                    "Твоята поръчка за ${if (o.dir > 0) "покупка" else "продажба"} на ${o.pairName} се изпълни. Следя сделката.$rest", speak, true, o.pair, about = listOf(t.id)))
+                continue
+            }
+            if (ended != null) {
+                if (next.orders.none { it.id == o.id }) continue
+                next = deleteOrder(next, o.id)
+                out.add(Announcement("order:${o.id}:end", "trade", now, "${MyNews.MINE}$who · изтрий я · ${o.pairName}",
+                    "Изтрий $head при брокера — $ended. Тук я махнах.", "Изтрий поръчката за ${o.pairName} при брокера — $ended.", speak, true, o.pair))
+                continue
+            }
+            // Важна новина скоро, а поръчката е близо до цената: скокът може да я задейства с приплъзване.
+            val price = q?.price
+            val e = Impact.relevant(o.pair, events).filter { !it.tentative && it.time > now && it.time - now <= Guide.NEWS_LEAD * 60L + 450 }.minByOrNull { it.time }
+            if (e != null && price != null && "news:${e.id}" !in o.alerts && "ack:news:${e.id}" !in o.alerts && next.orders.any { it.id == o.id }) {
+                val dist = abs(o.entry - price)
+                val m = Chance.find(moves, o.pair, e.currency)?.takeIf { it.count >= Chance.MIN_NEWS }
+                if (m == null || m.typical >= dist) {
+                    next = next.copy(orders = next.orders.map { if (it.id == o.id) it.copy(alerts = it.alerts + "news:${e.id}") else it })
+                    val move = m?.let { "новината обикновено мести ${o.pairName} ~${Chance.pips(it.typical, o.pair)}" } ?: "колко мести новината — неясно"
+                    val after = MarketTime.label(e.time + 15 * 60, now)
+                    out.add(Announcement("order:${o.id}:news:${e.id}", "trade", now, "${MyNews.MINE}$who · новина след ${(e.time - now + 30) / 60} мин · ${o.pairName}",
+                        "${e.currency} ${e.titleBg.ifEmpty { e.title }} в ${MarketTime.label(e.time, now)}. $head е на ${Chance.pips(dist, o.pair)} от цената, а $move — " +
+                            "скокът може да я задейства с приплъзване. По-сигурно: изтрий я сега и я сложи пак след $after, ако сигналът още важи.",
+                        "След малко новина за ${e.currency}. Поръчката ти по ${o.pairName} е близо до цената — по-сигурно я изтрий и я сложи пак след новината.",
+                        speak, true, o.pair))
+                }
+            }
+        }
+        return next to out
+    }
 
     /** Затваря цялата (останалата) позиция. auto — от приложението; unclear/gap — виж MyTrade. */
     fun close(book: TradeBook, id: String, price: Double, now: Long, reason: String,
@@ -310,6 +509,30 @@ object MyTrades {
     private fun cash(v: Double?, cur: String): String = v?.let { (if (it >= 0) "+" else "−") + Prop.money(abs(it), cur) } ?: ""
 
     /**
+     * Новият стоп на стратегията си струва да се каже (и да се премести при брокера): отдалечава се, стига входа
+     * или се мести с поне Guide.STOP_STEP от риска. Иначе — малко плъзгане на всяка свещ, което само обърква.
+     */
+    fun meaningful(t: MyTrade, ns: Double): Boolean {
+        val cur = t.stop ?: return true
+        val pip = Instruments.get(t.pair)?.pip ?: 1e-4
+        if ((ns - cur) * t.dir < -pip * 0.01) return true
+        val be = (cur - t.entry) * t.dir < -pip * 0.5 && (ns - t.entry) * t.dir >= -pip * 0.5
+        val risk = t.risk?.takeIf { it > 0 } ?: abs(t.entry - cur).takeIf { it > 0 } ?: return true
+        return be || abs(ns - cur) >= Guide.STOP_STEP * risk
+    }
+
+    /** „ — на входа: сделката вече не може да е на загуба“, „ — заключва +0,5R“. */
+    private fun stopWhy(t: MyTrade, ns: Double): String {
+        val pip = Instruments.get(t.pair)?.pip ?: 1e-4
+        val r = t.risk?.takeIf { it > 0 }?.let { (ns - t.entry) * t.dir / it }
+        return when {
+            abs(ns - t.entry) <= pip * 0.5 -> " — на входа: сделката вече не може да е на загуба (освен при прескок)"
+            r != null && r > 0 -> " — заключва +${Speech.r(Math.round(r * 100) / 100.0)}R печалба"
+            else -> " — по-малка загуба, ако цената се обърне"
+        }
+    }
+
+    /**
      * Автоматичното следене на една отворена сделка.
      * „Следвай стратегията“ (докато нейната сделка е отворена или току-що е приключила след моя вход): стопът ѝ се мести и при мен,
      * нейните части се затварят и при мен в същата пропорция, а когато излезе — затварям останалото на нейната цена.
@@ -327,17 +550,26 @@ object MyTrades {
         val lastBar = bars.lastOrNull()?.time
 
         fun closed(exit: Double, at: Long, reason: String, unclear: Boolean = false, gap: Boolean = false, strategy: String? = null) {
-            t = finish(t, exit, at, reason, price).copy(auto = true, unclear = unclear, gap = gap)
+            // Стопът при брокера — последният казан (малките премествания на стратегията не се казват, виж meaningful).
+            val mine = t.stop
+            t = finish(t, exit, at, reason, price).copy(auto = true, unclear = unclear, gap = gap, todo = emptyList())
             val why = REASONS[reason] ?: reason
             val result = cash(t.money, t.currency).let { if (it.isEmpty()) "" else " · $it" } + (t.r?.let { " (${if (it >= 0) "+" else "−"}${Speech.r(abs(it))}R)" } ?: "")
             val head = if (strategy != null) "Стратегията излезе ($strategy) на ${px(exit)}$result." else "Затворих я на ${px(exit)}$result."
+            // Стратегията излезе на стопа си, а твоят при брокера е по-далеч — там сделката вероятно още е отворена.
+            val behind = strategy != null && reason in setOf("sl", "be", "trail") && mine != null && (exit - mine) * t.dir > eps
+            val close = reason == "signal" || reason == "time" || behind
             val extra = buildString {
                 if (gap) append(" Цената отвори с прескок отвъд стопа ${px(t0.stop)} — броя цената след прескока.")
                 if (unclear) append(" Неясно: в една 15-минутна свещ цената стигна и стопа, и целта — броя стоп. Провери при брокера.")
-                append(if (reason == "signal" || reason == "time") " Затвори я и при брокера, ако още е отворена." else " Ако при брокера е на друга цена — поправи я в историята.")
+                append(when {
+                    behind -> " Затвори я и при брокера — там стопът ти е ${px(mine)} и вероятно още е отворена."
+                    close -> " Затвори я и при брокера, ако още е отворена."
+                    else -> " Ако при брокера е на друга цена — поправи я в историята."
+                })
             }
             note("auto:close", "затворена · $why", head + extra,
-                "Твоята $side по $name е затворена — $why." + if (reason == "signal" || reason == "time") " Затвори я и при брокера." else if (unclear) " Провери при брокера." else "")
+                "Твоята $side по $name е затворена — $why." + if (close) " Затвори я и при брокера." else if (unclear) " Провери при брокера." else "")
         }
 
         // ——— Следвай стратегията ———
@@ -362,9 +594,9 @@ object MyTrades {
                     note("auto:part:$k", "· ${REASONS[reason]}", "Стратегията затвори част на ${px(p.px)}, но ${Speech.r(t.lots)} лота не се делят — следя цялата позиция.",
                         "Твоята $side по $name стигна ${REASONS[reason]}.")
                 } else {
-                    t = partial(t, lots, p.px!!, p.at ?: now, reason, price, auto = true).copy(doneParts = t.doneParts + k)
+                    t = partial(t, lots, p.px!!, p.at ?: now, reason, price, auto = true).copy(doneParts = t.doneParts + k, todo = t.todo - "$TODO_PART$k" + "$TODO_PART$k")
                     note("auto:part:$k", "· ${REASONS[reason]}", "Стратегията затвори част на ${px(p.px)} — затворих ${Speech.r(lots)} лота${cash(t.fills.last().money, t.currency).let { if (it.isEmpty()) "" else " ($it)" }}. " +
-                        "Остават ${Speech.r(t.lots)} лота. Затвори толкова и при брокера.", "Твоята $side по $name стигна ${REASONS[reason]}. Затвори част и при брокера.")
+                        "Затвори ${Speech.r(lots)} лота и при брокера. Остават ${Speech.r(t.lots)} лота.", "Твоята $side по $name стигна ${REASONS[reason]}. Затвори ${Speech.r(lots)} лота при брокера.")
                 }
             }
             val newly = left.filter { parts[it].px != null }.sortedBy { parts[it].at ?: Long.MAX_VALUE }
@@ -381,14 +613,20 @@ object MyTrades {
             newly.forEach(::take)
             val ns = s.stop
             if (ns != null && (t.stop == null || abs(ns - t.stop!!) > eps)) {
-                val was = t.stop
-                t = t.copy(stop = ns, modelStop = ns, alerts = t.alerts - "sl")
-                val text = "Стопът вече е на ${px(ns)} — премести го и при брокера."
-                val last = notes.lastOrNull()
-                // Частично затваряне и нов стоп наведнъж — едно съобщение.
-                if (last != null && last.key.startsWith("auto:part:")) notes[notes.size - 1] = last.copy(body = last.body + " " + text, speech = last.speech + " Премести стопа на " + px(ns) + ".")
-                else note("stop:" + px(ns), "· нов стоп", "Стратегията премести стопа на ${px(ns)} (беше ${px(was)}). В дневника е преместен — премести го и при брокера.",
-                    "Стратегията премести стопа по $name на ${px(ns)}. Премести го и при брокера.")
+                // Стоп на входа или на печалба (напр. преместен преди новина) не се връща назад към по-далечния стоп на стратегията.
+                val back = t.stop?.let { cur -> (cur - t.entry) * t.dir >= -eps && (ns - cur) * t.dir < 0 } == true
+                // Малките премествания (плъзгащ стоп на всяка свещ) не се казват: стопът при брокера и в дневника остава последният казан.
+                if (!back && meaningful(t, ns)) {
+                    val was = t.stop
+                    t = t.copy(stop = ns, modelStop = ns, alerts = t.alerts - "sl", todo = t.todo - TODO_STOP + TODO_STOP)
+                    val why = stopWhy(t, ns)
+                    val text = "Премести стопа на ${px(ns)} при брокера$why."
+                    val last = notes.lastOrNull()
+                    // Частично затваряне и нов стоп наведнъж — едно съобщение.
+                    if (last != null && last.key.startsWith("auto:part:")) notes[notes.size - 1] = last.copy(body = last.body + " " + text, speech = last.speech + " Премести стопа на " + px(ns) + ".")
+                    else note("stop:" + px(ns), "· премести стопа", "Стратегията премести стопа на ${px(ns)} (беше ${px(was)})$why. Премести го и при брокера — в дневника вече е преместен.",
+                        "Твоята $side по $name: премести стопа на ${px(ns)}.")
+                } else t = t.copy(modelStop = ns)
             }
             if (s.tp1 != t.tp1 || s.tp2 != t.tp2) t = t.copy(tp1 = s.tp1, tp2 = s.tp2)
             Entry.minutesLeft(s, now)?.takeIf { it in 1..15 }?.let { m ->
@@ -419,12 +657,13 @@ object MyTrades {
             val lots = split(t.lots, 0.5)
             val be = t.entry.takeIf { e -> t.stop.let { it == null || (e - it) * t.dir > eps } }
             val move = be?.let { " Стопът отива на входа ${px(it)} — премести го и при брокера." } ?: ""
+            val stopTodo = if (be != null) listOf(TODO_STOP) else emptyList()
             if (lots == null) {
-                t = t.copy(stop = be ?: t.stop, alerts = t.alerts + MyTrade.DONE_TP1)
+                t = t.copy(stop = be ?: t.stop, alerts = t.alerts + MyTrade.DONE_TP1, todo = t.todo - stopTodo.toSet() + stopTodo)
                 note("auto:part:0", "· цел 1", "Цената стигна цел 1 ${px(level)}, но ${Speech.r(t.lots)} лота не се делят — цялата позиция остава до цел 2.$move",
                     "Твоята $side по $name стигна първата цел.")
             } else {
-                t = partial(t, lots, level, at, "tp1", price, auto = true).copy(stop = be ?: t.stop)
+                t = partial(t, lots, level, at, "tp1", price, auto = true).copy(stop = be ?: t.stop, todo = t.todo - stopTodo.toSet() - "${TODO_PART}0" + "${TODO_PART}0" + stopTodo)
                 note("auto:part:0", "· цел 1", "Затворих половината (${Speech.r(lots)} лота) на ${px(level)}${cash(t.fills.last().money, t.currency).let { if (it.isEmpty()) "" else " · $it" }}. " +
                     "Остават ${Speech.r(t.lots)} лота до цел 2 ${px(t.tp2)}.$move Затвори половината и при брокера.",
                     "Твоята $side по $name стигна първата цел. Затвори половината и при брокера.")
@@ -532,14 +771,23 @@ object MyTrades {
                     alert("exit", "Моята сделка · стратегията излезе от $name", "${t.strategyName}: ${Speech.reason(s.reason)}" + (s.r?.let { " · моделът ${Speech.r(it)}R" } ?: "") + ". Помисли дали да затвориш и ти.$mine",
                         "Стратегията ${t.strategyName} излезе от сделката по $name. Помисли дали да затвориш и ти.")
                 } else if (s.status == "open" && s.stop != null && t.modelStop.let { it != null && abs(s.stop - it) > 1e-9 }) {
-                    val key = "stop:" + Speech.price(s.stop, t.pair)
                     val to = Speech.price(s.stop, t.pair)
                     val mineStop = Speech.price(t.stop, t.pair)
-                    // „Следвай стратегията“ без автоматичното следене — местиш го ти; „Моите нива“ (или върната) — твоят остава.
-                    val (what, said) = if (t.follow && !t.held) "Премести го при брокера и в „Стоп и цели“ (твоят е $mineStop)." to "Премести го при брокера."
-                        else "Ти следиш твоите нива — твоят стоп остава $mineStop. Ако искаш като стратегията: „Стоп и цели“ → „Следвай стратегията“." to "Твоят стоп остава $mineStop."
-                    alert(key, "Моята сделка · нов стоп за $name", "Стратегията премести стопа на $to. $what",
-                        "Стратегията премести стопа по $name на $to. $said")
+                    val half = (Instruments.get(t.pair)?.pip ?: 1e-4) * 0.5
+                    val following = t.follow && !t.held
+                    // „Следвай стратегията“ без автоматичното следене — местиш го ти, но само когато си струва (meaningful).
+                    // „Моите нива“ (или върната) — твоят остава; казва се само първият път, когато стопът на стратегията стигне входа.
+                    // Моят стоп е на входа или на печалба (напр. преместен преди новина), а нейният е по-назад — не се казва да го върнеш.
+                    val behind = t.stop?.let { cur -> (cur - t.entry) * t.dir >= -half && (s.stop - cur) * t.dir < 0 } == true
+                    val tell = if (following) !behind && meaningful(t, s.stop)
+                        else (s.stop - t.entry) * t.dir >= -half && (t.modelStop!! - t.entry) * t.dir < -half
+                    if (tell) {
+                        val (key, what, said) = if (following) Triple("stop:$to", "Премести го при брокера и в „Стоп и цели“ (твоят е $mineStop).", "Премести го при брокера.")
+                            else Triple("stop:be", "Ти следиш твоите нива — твоят стоп остава $mineStop. Ако искаш като нея — премести и ти стопа на входа („Стоп и цели“).",
+                                "Твоят стоп остава $mineStop.")
+                        alert(key, "Моята сделка · нов стоп за $name", "Стратегията премести стопа на $to. $what",
+                            "Стратегията премести стопа по $name на $to. $said")
+                    }
                     t = t.copy(modelStop = s.stop)
                 } else if (s.status == "open" && t.modelStop == null && s.stop != null) t = t.copy(modelStop = s.stop)
             }
@@ -559,11 +807,12 @@ object MyTrades {
 
     /**
      * Напомняния за отворените истински сделки извън правилата на prop фирмите (тях ги напомня Prop.reminders):
-     * важна новина до 20 мин за валута на сделката и петък следобед (по Ню Йорк) — уикендът с прескок покрай стопа.
-     * move — редът „колко мести новината“ за сделките на един инструмент (Chance.moveLine).
+     * важна новина до Guide.NEWS_LEAD мин за валута на сделката (с указание какво да направиш) и петък следобед (по Ню Йорк) —
+     * уикендът с прескок покрай стопа. move — редът „колко мести новината“ (Chance.moveLine); advise — указанието (Guide.beforeNews).
      */
     fun reminders(book: TradeBook, accounts: List<PropAccount>, events: List<CalendarEvent>, now: Long, speak: Boolean,
-                  move: (CalendarEvent, MyNews.Group) -> String? = { _, _ -> null }, covered: (CalendarEvent) -> Boolean = { false }): List<Announcement> {
+                  move: (CalendarEvent, MyNews.Group) -> String? = { _, _ -> null }, advise: (CalendarEvent, MyNews.Group) -> List<String> = { _, _ -> emptyList() },
+                  covered: (CalendarEvent) -> Boolean = { false }): List<Announcement> {
         val byId = accounts.associateBy { it.id }
         val open = book.open.filter { !it.paper }
         if (open.isEmpty()) return emptyList()
@@ -571,11 +820,11 @@ object MyTrades {
         fun names(l: List<MyTrade>) = l.map { it.pairName }.distinct().joinToString()
         val news = open.filter { t -> t.account?.let { byId[it] }?.let { !Prop.newsCovered(it) } ?: true }
         // Когато идва общото напомняне за новината (covered), то казва и как засяга сделките — отделно не трябва.
-        for (e in events.filter { it.high && it.time in now..(now + 20 * 60) && !covered(it) }) {
+        for (e in events.filter { it.high && it.time in now..(now + Guide.NEWS_LEAD * 60 + 450) && !covered(it) }) {
             val hit = news.filter { Impact.sign(it.pair, e.currency) != 0 }
             if (hit.isEmpty()) continue
-            val m = (e.time - now) / 60
-            val how = MyNews.before(e, hit) { g -> move(e, g) }
+            val m = (e.time - now + 30) / 60
+            val how = MyNews.before(e, hit, advise = { g -> advise(e, g) }) { g -> move(e, g) }
             out.add(Announcement("trades:news:${e.id}", "trade", now, "${MyNews.MINE} Новина след $m мин · ${e.currency}",
                 "${e.titleBg.ifEmpty { e.title }} в ${MarketTime.label(e.time, now)}.\n" + how?.lines.orEmpty().joinToString("\n"),
                 "След $m минути важна новина за ${e.currency}. " + (how?.speech ?: "Имаш отворена сделка по ${names(hit)}."), speak, true, hit.first().pair, about = hit.map { it.id }))

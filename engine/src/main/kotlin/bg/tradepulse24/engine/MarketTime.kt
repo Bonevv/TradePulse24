@@ -20,6 +20,14 @@ object MarketTime {
         return !(day == 6 || (day == 5 && hour >= 17) || (day == 7 && hour < 17))
     }
 
+    /** Кога отваря пазарът (неделя 17:00 нюйоркско време) — следващото отваряне след t (или t, ако е отворен). */
+    fun nextOpen(t: Long): Long {
+        if (marketOpenAt(t)) return t
+        var at = Instant.ofEpochSecond(t).atZone(NEW_YORK).withMinute(0).withSecond(0).withNano(0)
+        while (!(at.dayOfWeek.value == 7 && at.hour == 17)) at = at.plusHours(1)
+        return at.toEpochSecond()
+    }
+
     /** Златото има дневна почивка 17:00–18:00 нюйоркско време. */
     fun goldBreakAt(t: Long): Boolean = Instant.ofEpochSecond(t).atZone(NEW_YORK).hour == 17
 

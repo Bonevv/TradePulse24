@@ -15,6 +15,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import bg.tradepulse24.app.ui.AppScreen
 import bg.tradepulse24.app.ui.MainViewModel
+import bg.tradepulse24.app.ui.SEG_MINE
+import bg.tradepulse24.app.ui.SEG_NOW
 import bg.tradepulse24.app.ui.Tab
 import bg.tradepulse24.app.ui.TpTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,12 +28,14 @@ object BuildConfigInfo {
 
 class MainActivity : ComponentActivity() {
     private val tab = MutableStateFlow(Tab.SIGNALS)
+    private var vm: MainViewModel? = null
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val vm = ViewModelProvider(this)[MainViewModel::class.java]
+        this.vm = vm
         handle(intent)
         if (Build.VERSION.SDK_INT >= 33 && !Notifier.allowed(this)) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         setContent { TpTheme { AppScreen(vm, tab) } }
@@ -44,8 +48,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent?) {
-        when (intent?.getStringExtra(Notifier.EXTRA_TAB)) {
-            "signals" -> tab.value = Tab.SIGNALS
+        val target = intent?.getStringExtra(Notifier.EXTRA_TAB) ?: return
+        // Докосване на известие води към указанието — отворената графика се затваря.
+        vm?.closeChart()
+        when (target) {
+            "signals" -> { tab.value = Tab.SIGNALS; vm?.openSegment(SEG_NOW) }
+            "mine" -> { tab.value = Tab.SIGNALS; vm?.openSegment(SEG_MINE) }
             "accounts" -> tab.value = Tab.ACCOUNTS
             "news" -> tab.value = Tab.NEWS
             "settings" -> tab.value = Tab.SETTINGS

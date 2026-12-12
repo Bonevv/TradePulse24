@@ -169,25 +169,16 @@ object Impact {
     fun relevant(pair: String, events: List<CalendarEvent>): List<CalendarEvent> =
         events.filter { it.high && sign(pair, it.currency) != 0 }
 
-    /** Важна новина за валутите на инструмента до minutes мин преди или след сега. */
-    fun guard(pair: String, events: List<CalendarEvent>, now: Long, minutes: Int): Guard? {
-        if (minutes <= 0) return null
-        val e = relevant(pair, events).filter { abs(it.time - now) <= minutes * 60L }.minByOrNull { abs(it.time - now) } ?: return null
+    /**
+     * Важна новина за валутите на инструмента до ahead мин напред (по подразбиране — minutes) или до minutes мин назад.
+     * ahead е по-голямо, когато новината обикновено мести инструмента повече от половин стоп (Guide.waitBefore).
+     */
+    fun guard(pair: String, events: List<CalendarEvent>, now: Long, minutes: Int, ahead: Int = minutes): Guard? {
+        if (minutes <= 0 && ahead <= 0) return null
+        val e = relevant(pair, events).filter { it.time - now in -minutes * 60L..ahead * 60L }.minByOrNull { abs(it.time - now) } ?: return null
         val before = e.time > now
         return Guard(e, (abs(e.time - now) / 60).toInt(), before)
     }
-
-    /** Предупреждение към сигнал: предстояща важна новина до hours ч. или излязла преди до 60 мин. */
-    data class Warning(val event: CalendarEvent, val text: String, val upcoming: Boolean)
-
-    fun warnings(signal: Signal, events: List<CalendarEvent>, now: Long, hours: Int = 4): List<Warning> =
-        relevant(signal.pair, events).filter { it.time in (now - 3600)..(now + hours * 3600L) }
-            .sortedBy { it.time }.take(3).mapNotNull { e ->
-                val text = forSignal(signal, e) ?: return@mapNotNull null
-                val name = e.titleBg.ifEmpty { e.title }
-                val whenText = if (e.time > now) "След ${span(e.time - now)}" else "Преди ${span(now - e.time)}"
-                Warning(e, "$whenText: ${e.currency} $name — $text", e.time > now)
-            }
 
     fun span(seconds: Long): String {
         val m = (seconds + 30) / 60

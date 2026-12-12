@@ -53,7 +53,8 @@ object Chance {
         else -> "~${(p * 10).roundToInt()} от 10"
     }
 
-    private fun pips(v: Double, pair: String): String {
+    /** „20 п.“, „3,5 п.“ — разстояние в пипсове. */
+    fun pips(v: Double, pair: String): String {
         val pip = Instruments.get(pair)?.pip ?: 1e-4
         val n = v / pip
         return (if (n < 10) Speech.r(Math.round(n * 10) / 10.0) else Math.round(n).toString()) + " п."

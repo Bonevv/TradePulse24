@@ -87,20 +87,6 @@ class FeaturesTest {
         assertTrue(error?.message ?: "", (error?.message ?: "").contains("токен") || (error?.message ?: "").contains("Private") || (error?.message ?: "").contains("частн"))
     }
 
-    @Test fun groupedAnnouncement() {
-        val now = 10_000L
-        val buy = Signal("a", "s1-H1", strategyName = "Пробив", pair = "XAUUSD", pairName = "XAU/USD", tf = "H1", tfLabel = "1 час", status = "pending", signalTime = now - 60,
-            orders = listOf(Order(1, entry = 2010.0, stop = 2000.0, tp1 = 2020.0)))
-        val sell = buy.copy(id = "b", strategy = "s2-H1", orders = listOf(Order(-1, entry = 1990.0, stop = 2000.0, tp1 = 1980.0)))
-        val events = SignalDiff.events(emptyList(), listOf(buy, sell), now)
-        val t = Speech.group(events, now, { "" }) { true }
-        assertTrue(t.title, t.title.startsWith("XAU/USD · 2 нови сигнала") && t.title.contains("1 за покупка") && t.title.contains("1 за продажба"))
-        assertTrue(t.body.startsWith("⚠"))
-        assertTrue(t.speech.contains("различни посоки"))
-        val silent = Speech.group(events, now, { "" }) { false }
-        assertEquals("", silent.speech)
-    }
-
     @Test fun voiceSettings() {
         val s = Settings()
         val sig = Signal("a", "s1-H1", pair = "EURUSD", tf = "H1", status = "closed", signalTime = 0)
@@ -193,27 +179,33 @@ class SignalNewsTest {
         assertTrue(SignalNews.build(emptyList(), listOf(pending), now, Settings(), emptyMap()) { it == "sig:a:new" }.isEmpty())
     }
 
-    @Test fun lateFillSaysDoNotEnter() {
+    /** Версия 7: изпълнена поръчка, без обявен сигнал преди нея — само ако още може да се влезе; късният вход не се казва. */
+    @Test fun lateFillIsSilentFreshFillSaysBuy() {
         val open = pending.copy(status = "open", dir = 1, fillPrice = 1.1000, fillTime = now - 600, stop = 1.0980, stop0 = 1.0980, tp1 = 1.1040)
-        val (a, _) = SignalNews.build(listOf(pending), listOf(open), now, Settings(), q(1.1015)) { false }.single()
-        assertTrue(a.speech, a.speech.contains("Късно — не влизай"))
-        val (b, _) = SignalNews.build(listOf(pending), listOf(open), now, Settings(), q(1.1001)) { false }.single()
-        assertTrue(b.speech, b.speech.contains("Купи сега"))
+        assertTrue(SignalNews.build(listOf(pending), listOf(open), now, Settings(), q(1.1015)) { false }.isEmpty())
+        val (b, keys) = SignalNews.build(listOf(pending), listOf(open), now, Settings(), q(1.1001)) { false }.single()
+        assertTrue(b.speech, b.speech.contains("Купи сега")); assertEquals(listOf("sig:a:filled"), keys)
+        // Сигналът вече е обявен като нова поръчка — входът ѝ не идва втори път.
+        assertTrue(SignalNews.build(listOf(pending), listOf(open), now, Settings(), q(1.1001)) { it == "sig:a:new" }.isEmpty())
     }
 
-    @Test fun closedTradesAreSilentByDefault() {
+    /** Версия 7: изходът на сигнал без моя сделка е само в историята — без известие и глас. */
+    @Test fun closedTradesAreOnlyInTheLog() {
         val open = pending.copy(status = "open", dir = 1, fillPrice = 1.1000, fillTime = now - 3000, stop = 1.0980, stop0 = 1.0980)
         val closed = open.copy(status = "closed", r = -1.0, reason = "sl", exitTime = now - 60)
-        val (a, _) = SignalNews.build(listOf(open), listOf(closed), now, Settings(), emptyMap()) { false }.single()
-        assertFalse(a.speak); assertTrue(a.notify)
+        val (a, _) = SignalNews.build(listOf(open), listOf(closed), now, Settings(speakExits = true), emptyMap()) { false }.single()
+        assertFalse(a.speak); assertFalse(a.notify); assertTrue(a.title, a.title.startsWith("📡 Изход · EUR/USD"))
     }
 
-    @Test fun twoSignalsOnePairOneMessage() {
-        val other = pending.copy(id = "b", strategy = "s2-H1", orders = listOf(Order(-1, entry = 1.0950, stop = 1.0970, tp1 = 1.0910)))
-        val out = SignalNews.build(emptyList(), listOf(pending, other), now, Settings(), emptyMap()) { false }
-        val (a, keys) = out.single()
-        assertTrue(a.key.startsWith("grp:EURUSD")); assertEquals(setOf("sig:a:new", "sig:b:new"), keys.toSet())
-        assertTrue(a.title.contains("2 нови сигнала")); assertTrue(a.body.startsWith("⚠"))
+    /** Версия 7: две стратегии спорят (шансът им е неясен) — пропусни и двете; нищо не звъни, остава в историята. */
+    @Test fun twoSignalsAgainstEachOtherAreSkipped() {
+        val other = pending.copy(id = "b", strategy = "s2-H1", strategyName = "Връщане", orders = listOf(Order(-1, entry = 1.0950, stop = 1.0970, tp1 = 1.0910)))
+        val out = SignalNews.build(emptyList(), listOf(pending, other), now, Settings(), q(1.0960)) { false }
+        assertEquals(2, out.size)
+        assertTrue(out.none { it.first.notify || it.first.speak })
+        assertEquals(setOf("sig:a:new", "sig:b:new"), out.flatMap { it.second }.toSet())
+        assertTrue(out.all { it.first.title.endsWith("· пропусни") })
+        assertTrue(out[0].first.body, out[0].first.body.startsWith("⛔ Пропусни — стратегиите спорят: Пробив купува, Връщане продава."))
     }
 }
 

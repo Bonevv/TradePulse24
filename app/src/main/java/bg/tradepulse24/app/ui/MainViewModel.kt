@@ -36,6 +36,7 @@ import bg.tradepulse24.engine.MyRules
 import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropAccount
 import bg.tradepulse24.engine.aiClient
+import bg.tradepulse24.engine.Guide as TradeGuide
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
@@ -89,10 +90,17 @@ data class UiState(
     val aiState: AiState = AiState(),
     /** „Първи стъпки“ → „Сметки“ с отворен формуляр за този вид сметка (prop, personal, paper). */
     val addKind: String? = null,
+    /** Известие за моя сделка или „Към „Моите““ → „Сигнали“ на тази част (now, mine, history); след показване — null. */
+    val segment: String? = null,
+    /** Страница от Настройки, която да се отвори (напр. „Стратегии“ от „Сигнали“); след показване — null. */
+    val settingsPage: String? = null,
 )
 
 /** Един ред от „Влязох“: сметката (null — без сметка), лотът и какво предложи пазачът (за „по правилата“ и „Пътят“). */
 data class Entered(val account: PropAccount?, val lots: Double, val suggested: Double? = null, val riskPct: Double? = null, val overrode: Boolean = false)
+
+/** Една поръчка от „✅ Сложих поръчката“: посока, вид (stop/limit), вход и нивата. При две поръчки в двете посоки — две. */
+data class OrderLeg(val dir: Int, val type: String, val entry: Double, val stop: Double?, val tp1: Double?, val tp2: Double?)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application.tp
@@ -140,7 +148,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state.update { old -> s.copy(refreshing = old.refreshing, asking = old.asking, chatInfo = old.chatInfo, briefWorking = old.briefWorking, checking = old.checking, message = old.message,
             downloading = old.downloading, updateChecking = old.updateChecking, explaining = old.explaining,
-            chartSignal = old.chartSignal, chart = old.chart, chartLoading = old.chartLoading, addKind = old.addKind) }
+            chartSignal = old.chartSignal, chart = old.chart, chartLoading = old.chartLoading, addKind = old.addKind,
+            segment = old.segment, settingsPage = old.settingsPage) }
     }
 
     /** Докато приложението е на екрана: обновява часовника всяка минута и пуска цикъл на 5 минути. */
@@ -383,13 +392,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun enterTrades(signal: Signal, dir: Int, entry: Double, entries: List<Entered>, stop: Double?, tp1: Double?, tp2: Double?, note: String, follow: Boolean) {
         val now = nowSeconds()
         val cur = _state.value.accounts.main?.currency ?: "USD"
-        val list = entries.map { e -> MyTrades.open(signal, dir, entry, e.lots, stop, tp1, tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode, follow) }
-        val levels = listOfNotNull(stop?.let { "стоп ${Speech.price(it, signal.pair)}" }, (tp1 ?: tp2)?.let { "цел ${Speech.price(it, signal.pair)}" }).joinToString(" и ")
-        val broker = if (levels.isEmpty()) "" else " Сложи и при брокера $levels."
+        // Първото указание в картата ѝ: „Сложи при брокера стоп … и цел …“ → „✅ Направих го“ (без стоп — „Сложи стоп“).
+        val list = entries.map { e -> MyTrades.open(signal, dir, entry, e.lots, stop, tp1, tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode, follow)
+            .copy(todo = listOf(MyTrades.TODO_LEVELS)) }
         val done = when {
             list.all { it.paper } -> "Записано на хартия — следя я като истинска, но не влиза в истинските сметки."
-            list.size > 1 -> "Записано в ${list.size} сметки.$broker"
-            else -> "Записано в „Моите сделки“.$broker"
+            list.size > 1 -> "Записано в ${list.size} сметки. Следващата стъпка е в „Моите“."
+            else -> "Записано. Следващата стъпка е в „Моите“: стопът и целта при брокера."
         }
         trades(done) { book -> list.fold(book) { b, t -> MyTrades.add(b, t) } }
     }
@@ -402,7 +411,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val now = nowSeconds()
         val cur = _state.value.accounts.main?.currency ?: "USD"
         val group = MyTrades.manualGroup(pair, now)
-        val list = entries.map { e -> MyTrades.manual(group, pair, dir, entry, e.lots, stop, tp1, tp2, openedAt, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode) }
+        val list = entries.map { e -> MyTrades.manual(group, pair, dir, entry, e.lots, stop, tp1, tp2, openedAt, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode)
+            .copy(todo = listOf(MyTrades.TODO_LEVELS)) }
         val watch = when {
             stop == null -> " Без стоп: сложи го при брокера и тук („Стоп и цели“)."
             _state.value.settings.autoClose -> " Следя стопа и целите от следващите 15 минути."
@@ -440,6 +450,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun fixTrade(id: String, price: Double, reason: String) = trades("Изходът е поправен.") { MyTrades.fix(it, id, price, reason, ::quote) }
 
     fun deleteTrade(id: String) = trades("Сделката е изтрита.") { MyTrades.delete(it, id) }
+
+    /**
+     * Бутонът под указанието „СЕГА“ за моя сделка или поръчка: „✅ Направих го“, „✅ Разбрах“, „Държа я“, „Оставям я“ — указанието е изпълнено;
+     * „✅ Преместих го“ — и стопът в дневника отива на входа.
+     */
+    fun ackTrade(id: String, key: String, act: TradeGuide.Act) =
+        trades(if (act == TradeGuide.Act.BREAKEVEN) "Записано: стопът е на входа — най-лошото вече е 0." else null) { book ->
+            if (act == TradeGuide.Act.BREAKEVEN) MyTrades.breakeven(book, id, key) else MyTrades.ack(book, id, key)
+        }
+
+    // ---------------------------------------------------------------- моите поръчки при брокера
+
+    /**
+     * „✅ Сложих поръчката“ в една или няколко сметки: всяка поръчка (една или две — в двете посоки) със своя лот за всяка сметка
+     * (по своя стоп; списъците са в един и същ ред на сметките).
+     * Чака цената: стигне ли входа — става сделка в „Моите“; отмени ли я стратегията или изтече — казвам да я изтриеш.
+     */
+    fun placeOrders(signal: Signal, legs: List<Pair<OrderLeg, List<Entered>>>, note: String, follow: Boolean) {
+        if (legs.isEmpty() || legs.any { it.second.isEmpty() }) return
+        val now = nowSeconds()
+        val cur = _state.value.accounts.main?.currency ?: "USD"
+        // По сметки, а във всяка — поръчките една след друга (всяка с лота си).
+        val accounts = legs.first().second.size
+        val list = (0 until accounts).flatMap { i ->
+            legs.mapNotNull { (l, entries) -> entries.getOrNull(i)?.let { e ->
+                MyTrades.place(signal, l.dir, l.type, l.entry, e.lots, l.stop, l.tp1, l.tp2, now, cur, note.trim(), e.account, e.suggested, e.riskPct, e.overrode, follow)
+            } }
+        }
+        val what = if (legs.size > 1) "двете поръчки" else "поръчката"
+        val where = when {
+            list.all { it.paper } -> " на хартия"
+            accounts > 1 -> " в $accounts сметки"
+            else -> ""
+        }
+        trades("Записах $what$where. Ще ти кажа, когато се изпълни" + (if (legs.size > 1) " — тогава изтрий другата." else ".")) { book ->
+            list.fold(book) { b, o -> MyTrades.addOrder(b, o) }
+        }
+    }
+
+    /** „✅ Изпълни се“ — поръчката стана сделка на price; другата поръчка по сигнала (в обратната посока) се маха. */
+    fun fillOrder(id: String, price: Double) {
+        val book = _state.value.trades
+        val o = book.orders.firstOrNull { it.id == id } ?: return
+        val two = MyTrades.siblings(book, o).isNotEmpty()
+        val signal = _state.value.run?.signals?.firstOrNull { it.id == o.signalId }
+        trades(if (two) "Записано: поръчката е сделка. Изтрий другата поръчка при брокера — тук я махнах." else "Записано: поръчката е сделка — следя я в „Моите“.") {
+            MyTrades.fill(it, id, price, nowSeconds(), signal)
+        }
+    }
+
+    /** „🗑 Изтрих я“ — поръчката е изтрита при брокера; тук се маха. */
+    fun deleteOrder(id: String) = trades("Поръчката е махната. Ако сигналът още важи, е в „Сега“.") { MyTrades.deleteOrder(it, id) }
+
+    /** „Сигнали“ на дадена част (now, mine, history) — от известие или бутон. */
+    fun openSegment(key: String) = _state.update { it.copy(segment = key) }
+    fun segmentShown() = _state.update { it.copy(segment = null) }
+
+    /** Страница от Настройки (напр. „strategies“) — от „Сигнали“. */
+    fun openSettingsPage(key: String) = _state.update { it.copy(settingsPage = key) }
+    fun pageShown() = _state.update { it.copy(settingsPage = null) }
 
     fun autoClose(on: Boolean) = updateSettings { it.copy(autoClose = on) }
 
@@ -507,9 +577,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Всички сметки — по „Моите правила“ (без собствен риск). */
     fun clearOwnRisk() = accounts("Всички сметки са по „Моите правила“.") { b -> b.copy(accounts = b.accounts.map { it.copy(riskPct = null) }) }
-
-    /** При сигнала: само изречението или и подробностите. */
-    fun showDetails(on: Boolean) = updateSettings { it.copy(showDetails = on) }
 
     /**
      * Инструмент, избран в „🧮 Колко лота?“ или „＋ Добави сделка“: цената му и курсът за превръщане в сметките се теглят 24 часа.

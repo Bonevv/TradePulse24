@@ -117,7 +117,8 @@ class V6Test {
         val t1 = half.trade
         assertEquals(0.05, t1.lots, 1e-9); assertEquals(1.1000, t1.stop!!, 1e-9); assertEquals(listOf(0), t1.doneParts)
         val n = half.notes.single()
-        assertTrue(n.body, n.key == "auto:part:0" && n.body.contains("Стопът вече е на 1,1"))
+        assertTrue(n.body, n.key == "auto:part:0" && n.body.contains("Премести стопа на 1,1 при брокера"))
+        assertEquals(listOf(MyTrades.TODO_PART + "0", MyTrades.TODO_STOP), t1.todo)
         // Стратегията излиза на входа: останалото на нейната цена, общо +25 $.
         val out = track(t1, emptyList(), model(status = "closed", stop = 1.1000, exit = b + 3600, reason = "be",
             parts = listOf(Part(0.5, 1.1050, 1.1050, b + 900), Part(0.5, 1.1100, 1.1000, b + 3600))))
@@ -134,7 +135,10 @@ class V6Test {
         assertEquals("signal", sig.trade.exitReason); assertTrue(sig.notes.single().body.contains("Затвори я и при брокера"))
         // Нов стоп на стратегията → и при мен, с напомняне за брокера.
         val moved = track(t0, emptyList(), model(stop = 1.0980))
-        assertEquals(1.0980, moved.trade.stop!!, 1e-9); assertTrue(moved.notes.single().body.contains("премести го и при брокера"))
+        assertEquals(1.0980, moved.trade.stop!!, 1e-9); assertTrue(moved.notes.single().body.contains("Премести го и при брокера"))
+        // Версия 7: малко плъзгане (под 0,25 от риска) не се казва — стопът при брокера и в дневника остава, моделът се помни.
+        val tiny = track(t0, emptyList(), model(stop = 1.0955))
+        assertTrue(tiny.notes.isEmpty()); assertEquals(t0.stop!!, tiny.trade.stop!!, 1e-9); assertEquals(1.0955, tiny.trade.modelStop!!, 1e-9)
     }
 
     @Test fun followEdgeCases() {

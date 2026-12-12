@@ -15,7 +15,6 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -42,7 +41,6 @@ enum class Tab(val label: String, val icon: ImageVector) {
     ACCOUNTS("Сметки", Icons.Filled.AccountBox),
     NEWS("Новини", Icons.Filled.DateRange),
     ASK("Пулс AI", Icons.Filled.Face),
-    STRATEGIES("Стратегии", Icons.Filled.Star),
     SETTINGS("Настройки", Icons.Filled.Settings),
 }
 
@@ -66,11 +64,11 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
         Box(modifier) {
             if (state.chartSignal != null) ChartScreen(state, vm)
             else when (tab) {
-                Tab.SIGNALS -> SignalsScreen(state, vm, openSettings = { tabFlow.value = Tab.SETTINGS }, openAsk = { tabFlow.value = Tab.ASK }, openAccounts = { tabFlow.value = Tab.ACCOUNTS })
+                Tab.SIGNALS -> SignalsScreen(state, vm, openSettings = { tabFlow.value = Tab.SETTINGS }, openAsk = { tabFlow.value = Tab.ASK }, openAccounts = { tabFlow.value = Tab.ACCOUNTS },
+                    openStrategies = { vm.openSettingsPage(SettingsPage.STRATEGIES.name); tabFlow.value = Tab.SETTINGS })
                 Tab.ACCOUNTS -> AccountsScreen(state, vm)
                 Tab.NEWS -> NewsScreen(state, vm)
                 Tab.ASK -> AskScreen(state, vm)
-                Tab.STRATEGIES -> StrategiesScreen(state, vm)
                 Tab.SETTINGS -> SettingsScreen(state, vm)
             }
         }
@@ -91,7 +89,7 @@ fun AppScreen(vm: MainViewModel, tabFlow: MutableStateFlow<Tab>) {
             contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
             bottomBar = {
                 NavigationBar {
-                    for (t in Tab.entries) NavigationBarItem(selected = tab == t, onClick = { vm.closeChart(); tabFlow.value = t }, icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 10.sp, maxLines = 1) })
+                    for (t in Tab.entries) NavigationBarItem(selected = tab == t, onClick = { vm.closeChart(); tabFlow.value = t }, icon = { Icon(t.icon, t.label) }, label = { Text(t.label, fontSize = 11.sp, maxLines = 1) })
                 }
             },
         ) { padding -> content(Modifier.fillMaxSize().padding(padding)) }

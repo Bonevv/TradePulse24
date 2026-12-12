@@ -58,8 +58,18 @@ data class Signal(
 @Serializable
 data class MarketStatus(val open: Boolean = true, @SerialName("gold_break") val goldBreak: Boolean = false, val label: String = "")
 
+/**
+ * Колко дълго стратегията държи сделката на инструмента — по всички приключили сделки върху свещите в телефона:
+ * n — колко са, median и p75 — в секунди (половината / три четвърти от сделките са по-кратки), weekend — делът, останал през уикенда.
+ */
 @Serializable
-data class SignalRun(val now: Long, val market: MarketStatus = MarketStatus(), val signals: List<Signal> = emptyList(), val errors: List<String> = emptyList())
+data class Hold(val key: String, val n: Int = 0, val median: Long = 0, val p75: Long = 0, val weekend: Double = 0.0)
+
+@Serializable
+data class SignalRun(val now: Long, val market: MarketStatus = MarketStatus(), val signals: List<Signal> = emptyList(), val errors: List<String> = emptyList(),
+                     val holds: List<Hold> = emptyList()) {
+    fun hold(key: String): Hold? = holds.firstOrNull { it.key == key }
+}
 
 /** Какво се е променило между две изчисления — за известия и гласови съобщения. */
 sealed class SignalEvent(val signal: Signal) {

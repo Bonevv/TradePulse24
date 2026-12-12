@@ -875,12 +875,12 @@ fun AddAccountForm(state: UiState, vm: MainViewModel, kind: String, onKind: (Str
 
 /** Лот по сметки за сигнал (в „Подробно“): колко за всяка сметка и дали пазачът спира. Основната е първа. */
 @Composable
-fun AccountLots(pair: String, dir: Int, entry: Double?, stop: Double?, state: UiState) {
+fun AccountLots(pair: String, dir: Int, entry: Double?, stop: Double?, state: UiState, title: String = "") {
     val main = state.accounts.main
     val accounts = state.accounts.active.sortedBy { if (it.id == main?.id) 0 else 1 }
     if (accounts.isEmpty() || entry == null || dir == 0) return
     Column(Modifier.padding(top = 6.dp)) {
-        Text("Лот по сметки", fontSize = 12.sp, color = Muted)
+        Text("Лот по сметки" + if (title.isNotBlank()) " · $title" else "", fontSize = 12.sp, color = Muted)
         for (a in accounts) {
             val st = Prop.status(a, state.trades, state.prices.quotes, state.now, state.settings.rules)
             val g = Prop.guard(st, pair, dir, entry, stop, state.now, state.calendar.events, state.prices.quotes, state.settings.newsGuardMinutes, book = state.trades)

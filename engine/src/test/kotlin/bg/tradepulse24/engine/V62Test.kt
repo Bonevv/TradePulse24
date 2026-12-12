@@ -96,11 +96,13 @@ class V62Test {
         val sig = Signal("g", "s1-H1", strategyName = "Пробив", pair = "XAUUSD", pairName = "XAU/USD", tf = "H1", tfLabel = "1 час", status = "open",
             signalTime = now - 7200, dir = 1, fillPrice = 2000.0, fillTime = now - 3600, stop = 1990.0, stop0 = 1990.0, tp1 = 2020.0)
         val book = TradeBook(open = listOf(gold()))
-        val moved = SignalNews.build(listOf(sig), listOf(sig.copy(stop = 2000.0)), now, Settings(speakStops = true), emptyMap(), trades = book) { false }.single().first
-        assertTrue(moved.body, moved.body.contains("(твоята покупка XAU/USD е без сигнал)"))
+        // Версия 7: преместен стоп на сигнал без моя сделка — тихо; изходът — в историята, с „без сигнал“.
+        assertTrue(SignalNews.build(listOf(sig), listOf(sig.copy(stop = 2000.0)), now, Settings(speakStops = true), emptyMap(), trades = book) { false }.isEmpty())
+        val closed = SignalNews.build(listOf(sig), listOf(sig.copy(status = "closed", reason = "sl", r = -1.0, exitTime = now - 60)), now, Settings(), emptyMap(), trades = book) { false }.single().first
+        assertTrue(closed.body, closed.body.contains("(твоята покупка XAU/USD е без сигнал)"))
         val sell = sig.copy(id = "h", status = "pending", dir = null, fillPrice = null, fillTime = null, orders = listOf(Order(-1, entry = 1995.0, stop = 2005.0, tp1 = 1980.0)))
         val against = SignalNews.build(emptyList(), listOf(sell), now, Settings(), emptyMap(), trades = book) { false }.single().first
-        assertTrue(against.body, against.body.contains("Внимание: срещу твоята покупка XAU/USD (без сигнал)"))
+        assertTrue(against.body, against.body.contains("Имаш покупка XAU/USD (без сигнал) — този сигнал е срещу нея"))
     }
 
     @Test fun entryTime() {

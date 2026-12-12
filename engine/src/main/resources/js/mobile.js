@@ -27,11 +27,27 @@
     };
   }
 
+  const quantile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round((sorted.length - 1) * q)))];
+
+  /** Колко дълго стратегията обикновено държи сделката на инструмента — от всички приключили сделки по свещите в телефона. */
+  function holds(id, pair, trades) {
+    const own = trades.filter((t) => t.pair === pair && t.status === "closed" && Number.isFinite(t.fill_time) && Number.isFinite(t.exit_time) && t.exit_time > t.fill_time);
+    if (!own.length) return null;
+    const d = own.map((t) => t.exit_time - t.fill_time).sort((a, b) => a - b);
+    // През уикенда: между входа и изхода има събота (по UTC).
+    const weekend = own.filter((t) => {
+      const day = Math.floor(t.fill_time / 86400), last = Math.floor(t.exit_time / 86400);
+      for (let x = day; x <= last; x++) if (new Date(x * 86400000).getUTCDay() === 6) return true;
+      return false;
+    }).length;
+    return { key: id + "|" + pair, n: d.length, median: quantile(d, 0.5), p75: quantile(d, 0.75), weekend: FX.round(weekend / own.length, 3) };
+  }
+
   /** input: { now, prices: {PAIR: {M15, H1, D1}}, quotes: {PAIR: {price, time}}, items: [{ id: "key-TF", pairs: [...] }], keep: [ids] } */
   TP.run = function (text) {
     const input = JSON.parse(text);
     const engine = new FX.Engine(input.prices || {}, input.quotes || {}, { launch: input.launch || 0, keepIds: input.keep || [] }).build(input.now);
-    const signals = [], errors = [];
+    const signals = [], errors = [], held = [];
     for (const item of input.items || []) {
       const [key, tf] = split(item.id), strat = strategies[key];
       if (!strat || !strat.tfs.includes(tf)) { errors.push("Няма стратегия " + item.id); continue; }
@@ -40,12 +56,13 @@
       try {
         const res = engine.trades(strat, tf, pairs);
         for (const sig of engine.signals(strat, tf, res.trades)) signals.push(compact(sig, strat));
+        for (const pair of pairs) { const h = holds(item.id, pair, res.trades); if (h) held.push(h); }
       } catch (error) {
         errors.push(item.id + ": " + (error && error.message ? error.message : String(error)));
       }
     }
     signals.sort((a, b) => b.signal_time - a.signal_time);
-    return JSON.stringify({ now: input.now, market: FX.marketStatus(input.now), signals, errors });
+    return JSON.stringify({ now: input.now, market: FX.marketStatus(input.now), signals, errors, holds: held });
   };
 
   /* ---------------------------------------------------------- графика на сигнала */

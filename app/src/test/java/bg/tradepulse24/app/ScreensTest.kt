@@ -39,6 +39,7 @@ import bg.tradepulse24.engine.Signal
 import bg.tradepulse24.engine.SignalRun
 import bg.tradepulse24.engine.writeAtomic
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -49,6 +50,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
+/** Сряда 9.12.2026, 13:10 UTC (15:10 по София). */
+private const val FIXED = 1_796_821_800L
+
 /** Рисува всички екрани с примерни данни и записва картинки в build/screens — за преглед без телефон. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -58,6 +62,8 @@ class ScreensTest {
     private val app get() = ApplicationProvider.getApplicationContext<TradePulseApp>()
 
     @Before fun sample() {
+        // Сряда 9 декември 2026, 15:10 по София: пазарът е отворен, не е петък — снимките не зависят от това кога вървят тестовете.
+        AppClock.fixed = FIXED
         val now = nowSeconds()
         val f = app.files
         val catalog = app.catalog
@@ -143,6 +149,8 @@ class ScreensTest {
         f.saveChat(listOf(ChatMessage("user", "Какво да следя днес?"), ChatMessage("assistant", "Основното събитие е докладът за заетостта в САЩ в 15:30. Внимавай с отворената позиция по USD/JPY.")))
     }
 
+    @After fun clock() { AppClock.fixed = null }
+
     private fun chartSample(): Pair<Signal, bg.tradepulse24.engine.ChartData> {
         val data = JSON.decodeFromString(bg.tradepulse24.engine.ChartData.serializer(), javaClass.getResource("/chart-sample.json")!!.readText())
         val last = data.trades.last { it.status == "open" }
@@ -177,6 +185,23 @@ class ScreensTest {
     /** Списъкът със сигналите е мързелив: първо се превърта до реда с ключа. */
     private fun scrollTo(key: String) { compose.onAllNodes(hasScrollToKeyAction())[0].performScrollToKey(key); compose.waitForIdle() }
 
+    /** Частта на „Сигнали“: „Сега“, „Моите“ или „История“. */
+    private fun seg(label: String) { compose.onAllNodesWithText(label)[0].performClick(); compose.waitForIdle() }
+
+    /**
+     * Бутонът text в картата с ключ key: картата отива най-горе в списъка и се натиска най-горният такъв бутон в него
+     * (само поставените на екрана — списъкът държи и подготвени редове извън него).
+     */
+    private fun press(key: String, text: String) {
+        scrollTo(key)
+        val list = compose.onAllNodes(hasScrollToKeyAction())[0].fetchSemanticsNode().boundsInRoot
+        val nodes = compose.onAllNodesWithText(text).fetchSemanticsNodes()
+        val i = nodes.indices.filter { nodes[it].layoutInfo.isPlaced && nodes[it].boundsInRoot.top >= list.top && nodes[it].boundsInRoot.top < list.bottom }
+            .minByOrNull { nodes[it].boundsInRoot.top } ?: error("$key: няма „$text“ на екрана")
+        compose.onAllNodesWithText(text)[i].performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
     /** Най-горният прозорец (диалог) — рисува се отделно, защото не е част от екрана на приложението. */
     private fun topWindow(): android.view.View? = runCatching {
         val wmg = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
@@ -192,7 +217,7 @@ class ScreensTest {
         compose.waitForIdle()
         Thread.sleep(300); compose.waitForIdle()
         action(); compose.waitForIdle()
-        assertTrue("$name: липсва „$expect“", compose.onAllNodesWithText(expect, substring = true).fetchSemanticsNodes().isNotEmpty())
+        // Снимката — преди проверката, за да се види какво е на екрана и когато текстът липсва.
         val out = File("build/screens").apply { mkdirs() }
         val root = compose.activity.window.decorView.rootView
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
@@ -204,26 +229,23 @@ class ScreensTest {
             canvas.save(); canvas.translate((root.width - top.width) / 2f, (root.height - top.height) / 2f); top.draw(canvas); canvas.restore()
         }
         File(out, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue("$name: липсва „$expect“", compose.onAllNodesWithText(expect, substring = true).fetchSemanticsNodes().isNotEmpty())
     }
 
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignals() = shoot("phone-1-signals", Tab.SIGNALS, "Активни сигнали") { scrollTo("h-active") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignals() = v7().let { shoot("phone-1-signals", Tab.SIGNALS, "Кой е най-добър сега") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNews() = shoot("phone-2-news", Tab.NEWS, "Нови работни места")
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAsk() = shoot("phone-3-ask", Tab.ASK, "докладът за заетостта")
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategies() = shoot("phone-4-strategies", Tab.STRATEGIES, "Коя е по-вероятно да печели")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategies() = shoot("phone-4-strategies", Tab.SETTINGS, "Коя е по-вероятно да печели") { page("Стратегии") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettings() = shoot("phone-5-settings", Tab.SETTINGS, "Цени и графики")
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalDetail() = settings { it.copy(showDetails = true) }.let { shoot("phone-6-signal-detail", Tab.SIGNALS, "Примерни цели") {
-        scrollTo("h-active")
-        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Примерни цели", substring = true)[0].performScrollTo()
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalDetail() = v7().let { shoot("phone-6-signal-why", Tab.SIGNALS, "Шансът:") {
+        press("su-v2", "Защо?")
+        compose.onAllNodesWithText("Шансът:", substring = true)[0].performScrollTo()
     } }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsUpdates() = shoot("phone-7-settings-updates", Tab.SETTINGS, "Изтегли и инсталирай") {
         page("Обновления")
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneNewsImpact() = shoot("phone-8-news-impact", Tab.NEWS, "Твой сигнал USD/JPY")
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsWait() = shoot("phone-9-signal-news", Tab.SIGNALS, "Изчакай — след") { scrollTo("h-active") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsWait() = shoot("phone-9-signal-news", Tab.SIGNALS, "Изчакай — след") { scrollTo("h-wait") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneChart() = shoot("phone-10-chart", Tab.SIGNALS, "EMA(9)", prepare = { vm -> chartSample().let { (s, d) -> vm.showChart(s, d) } })
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletChart() = shoot("tablet-3-chart", Tab.SIGNALS, "Сделки на стратегията тук", prepare = { vm -> chartSample().let { (s, d) -> vm.showChart(s, d) } })
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneChartRsi() = shoot("phone-11-chart-rsi", Tab.SIGNALS, "нива 30, 50, 70", prepare = { vm -> chartWithRsi().let { (s, d) -> vm.showChart(s, d) } })
@@ -234,18 +256,12 @@ class ScreensTest {
         compose.onAllNodesWithText("Ден")[0].performClick(); compose.waitForIdle()
         compose.onAllNodesWithText("▶")[0].performClick()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMyTrades() = shoot("phone-14-my-trades", Tab.SIGNALS, "По сигнал: Пробив на Дончиан") { scrollTo("h-mine") }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterTrade() = shoot("phone-15-enter-trade", Tab.SIGNALS, "Цена на входа") {
-        scrollTo("h-active")
-        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("✅ Влязох")[0].performScrollTo().performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Запиши")[0].performScrollTo()
-    }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeHistory() = shoot("phone-16-trade-history", Tab.SIGNALS, "сделки · печеливши") { scrollTo("hist") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMyTrades() = shoot("phone-14-my-trades", Tab.SIGNALS, "Премести стопа на входа") { seg("Моите") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterTrade() = v7().let { shoot("phone-15-enter-trade", Tab.SIGNALS, "Цена на входа") {
+        press("su-v1", "✅ Влязох")
+        compose.onAllNodesWithText("Цена на входа")[0].performScrollTo()
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeHistory() = shoot("phone-16-trade-history", Tab.SIGNALS, "сделки · печеливши") { seg("История"); scrollTo("hist") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsAi() = shoot("phone-17-settings-ai", Tab.SETTINGS, "Ред на доставчиците") {
         page("AI")
         compose.onAllNodesWithText("Дневен лимит извън Groq и Gemini")[0].performScrollTo()
@@ -306,25 +322,15 @@ class ScreensTest {
         compose.onAllNodesWithText("The5%ers")[0].performClick(); compose.waitForIdle()
         compose.onAllNodesWithText("Етап")[0].performScrollTo()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterAccounts() = shoot("phone-33-enter-accounts", Tab.SIGNALS, "Предложено") {
-        scrollTo("h-active")
-        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("✅ Влязох")[0].performScrollTo().performClick()
-        compose.waitForIdle()
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterAccounts() = v7().let { shoot("phone-33-enter-accounts", Tab.SIGNALS, "Предложено") {
+        press("su-v1", "✅ Влязох")
         compose.onAllNodesWithText("The5ers 10K").onLast().performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Предложено", substring = true)[0].performScrollTo()
-    }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalLots() = settings { it.copy(showDetails = true) }.let { shoot("phone-34-signal-lots", Tab.SIGNALS, "Лот по сметки") {
-        scrollTo("h-active")
-        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodes(hasScrollToKeyAction())[0].performScrollToNode(hasText("Пулс: обясни"))
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalLots() = v7().let { shoot("phone-34-signal-lots", Tab.SIGNALS, "Лот по сметки") {
+        press("su-v1", "Защо?")
+        compose.onAllNodes(hasScrollToKeyAction())[0].performScrollToNode(hasText("Пулс: обясни", substring = true))
         compose.waitForIdle()
     } }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStatus() = shoot("phone-35-status", Tab.SETTINGS, "временно ограничен до") {
@@ -332,9 +338,7 @@ class ScreensTest {
     }
     // ——— Версия 5 ———
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneFirstSteps() = shoot("phone-36-first-steps", Tab.SIGNALS, "Първи стъпки")
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneVerdict() = settings { it.copy(rulesChosen = true, newsGuardMinutes = 0) }.let {
-        shoot("phone-37-verdict", Tab.SIGNALS, "лота сега") { scrollTo("h-active") }
-    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneVerdict() = v7().let { shoot("phone-37-verdict", Tab.SIGNALS, "лота сега") { scrollTo("su-v1") } }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMyRules() = shoot("phone-38-my-rules", Tab.ACCOUNTS, "Спри след губещи сделки за деня") {
         compose.onAllNodesWithText("Промени")[0].performClick(); compose.waitForIdle()
         compose.onAllNodesWithText("Риск на сделка")[0].performScrollTo()
@@ -351,15 +355,16 @@ class ScreensTest {
         compose.onAllNodesWithText("＋ Добави")[0].performClick(); compose.waitForIdle()
         compose.onAllNodesWithText("📝 На хартия")[0].performClick()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCompareHelp() = shoot("phone-42-compare-help", Tab.STRATEGIES, "Поправка за късмета", dialog = true) {
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCompareHelp() = shoot("phone-42-compare-help", Tab.SETTINGS, "Поправка за късмета", dialog = true) {
+        page("Стратегии")
         compose.onAllNodes(hasText("?") and androidx.compose.ui.test.hasClickAction())[0].performClick()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyCards() = shoot("phone-43-strategy-cards", Tab.STRATEGIES, "за плюс след 30 сделки") { scrollTo("filters") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyCards() = shoot("phone-43-strategy-cards", Tab.SETTINGS, "за плюс след 30 сделки") { page("Стратегии"); scrollTo("filters") }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCompareMine() = settings { it.copy(tradeStyle = "swing", selected = setOf("lib_ha_trend-H4|XAUUSD", "lib_supertrend_ema-H4|USDJPY", "lib_bb_revert-H4|USDJPY")) }.let {
-        shoot("phone-44-compare-mine", Tab.STRATEGIES, "Твоят избор")
+        shoot("phone-44-compare-mine", Tab.SETTINGS, "Твоят избор") { page("Стратегии") }
     }
     // Версия 6: следене и затваряне в дневника, „Следвай стратегията“ / „Моите нива“, „колко може да спечели“.
-    private fun v6Book() {
+    private fun v6Book(): String {
         val f = app.files
         val now = nowSeconds()
         val book = f.trades()
@@ -372,45 +377,38 @@ class ScreensTest {
         var b = book.copy(open = book.open.map { if (it.id == gold.id) half else it })
         b = bg.tradepulse24.engine.MyTrades.close(bg.tradepulse24.engine.MyTrades.add(b, auto), auto.id, 2640.0, now - 1800, "sl", auto = true, unclear = true) { null }
         f.saveTrades(b)
+        return "m-" + gold.id
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeFollow() = v6Book().let { shoot("phone-45-trade-follow", Tab.SIGNALS, "Следвам стратегията") {
-        scrollTo("h-mine")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeFollow() = v6Book().let { key -> shoot("phone-45-trade-follow", Tab.SIGNALS, "Следвам стратегията") {
+        seg("Моите")
+        press(key, "Още ▾")
         compose.onAllNodesWithText("Следвам стратегията", substring = true)[0].performScrollTo()
     } }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeHistoryFix() = v6Book().let { shoot("phone-46-history-fix", Tab.SIGNALS, "Върни отворена") {
+        seg("История")
         scrollTo("hist")
         compose.onAllNodesWithText("неясно", substring = true)[0].performScrollTo().performClick(); compose.waitForIdle()
         compose.onAllNodesWithText("Поправи изхода")[0].performScrollTo().performClick(); compose.waitForIdle()
         compose.onAllNodesWithText("Цена на изхода")[0].performScrollTo()
     } }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterMyLevels() = shoot("phone-47-enter-my-levels", Tab.SIGNALS, "Бърза цел") {
-        scrollTo("h-active")
-        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("✅ Влязох")[0].performScrollTo().performClick()
-        compose.waitForIdle()
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterMyLevels() = v7().let { shoot("phone-47-enter-my-levels", Tab.SIGNALS, "Бърза цел") {
+        press("su-v1", "✅ Влязох")
         compose.onAllNodesWithText("Моите нива")[0].performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("2R")[0].performScrollTo().performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText("Бърза цел", substring = true)[0].performScrollTo()
-    }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalPayoff() = shoot("phone-48-signal-payoff", Tab.SIGNALS, "печелят ~") {
-        scrollTo("h-active")
-        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
-        compose.waitForIdle()
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalPayoff() = v7().let { shoot("phone-48-signal-payoff", Tab.SIGNALS, "печелят ~") {
+        scrollTo("su-v1")
         compose.onAllNodesWithText("печелят ~", substring = true)[0].performScrollTo()
-    }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsAutoClose() = shoot("phone-49-settings-auto-close", Tab.SETTINGS, "Затваряй сделките от „Влязох“") {
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSettingsAutoClose() = shoot("phone-49-settings-auto-close", Tab.SETTINGS, "Затваряй моите сделки") {
         page("Известия")
-        compose.onAllNodesWithText("Затваряй сделките", substring = true)[0].performScrollTo()
+        compose.onAllNodesWithText("Затваряй моите сделки", substring = true)[0].performScrollTo()
     }
     // Версия 6.1: от известието се вижда дали засяга моя сделка (💼) или е само сигнал (📡).
-    private fun v61Log() {
+    private fun v61Log(): String {
         val f = app.files
         val now = nowSeconds()
         val gold = f.trades().open.first { it.pair == "XAUUSD" }
@@ -426,20 +424,24 @@ class ScreensTest {
             Announcement("news:h1", "headline", now - 2400, "Важна новина · ЕЦБ", "ЕЦБ публикува доклад за финансовата стабилност", "", false),
         )
         writeAtomic(f.cycle, JSON.encodeToString(CycleState.serializer(), CycleState(lastRun = now - 120, log = log)))
+        return "m-" + gold.id
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneLogMine() = v61Log().let { shoot("phone-50-log-mine", Tab.SIGNALS, "засяга твоя сделка") {
+        seg("История")
         scrollTo("h-log")
         compose.onAllNodesWithText("💼 Моите сделки")[0].performScrollTo().performClick(); compose.waitForIdle()
         compose.onAllNodesWithText("💼 Моите сделки")[0].performScrollTo()
     } }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCardLast() = v61Log().let { shoot("phone-51-card-last", Tab.SIGNALS, "🔔") {
-        scrollTo("h-mine")
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCardLast() = v61Log().let { key -> shoot("phone-51-card-last", Tab.SIGNALS, "🔔") {
+        seg("Моите")
+        press(key, "Още ▾")
         compose.onAllNodesWithText("🔔", substring = true)[0].performScrollTo()
     } }
     // Версия 6.2: „＋ Добави сделка“ — сделка без сигнал (отворена сам).
     private fun chip(text: String) { compose.onAllNodes(hasClickAction() and hasText(text))[0].performScrollTo().performClick(); compose.waitForIdle() }
     private fun type(label: String, value: String) { compose.onAllNodes(hasSetTextAction() and hasText(label))[0].performScrollTo().performTextInput(value); compose.waitForIdle() }
     private fun addGold() {
+        seg("Моите")
         compose.onAllNodesWithText("＋ Добави сделка")[0].performScrollTo().performClick(); compose.waitForIdle()
         chip("XAU/USD"); chip("Купих")
         type("Стоп", "2636")
@@ -464,8 +466,9 @@ class ScreensTest {
         f.saveTrades(bg.tradepulse24.engine.MyTrades.add(f.trades(), t))
         return "m-" + t.id
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneManualCard() = v62Book().let { key -> shoot("phone-54-manual-card", Tab.SIGNALS, "Без сигнал · записана на ръка") {
-        scrollTo(key)
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneManualCard() = v62Book().let { key -> shoot("phone-54-manual-card", Tab.SIGNALS, "📝 отскок от съпротивата") {
+        seg("Моите")
+        press(key, "Още ▾")
         compose.onAllNodesWithText("📝 отскок от съпротивата", substring = true)[0].performScrollTo()
     } }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAccountTrade() = shoot("phone-55-account-trade", Tab.ACCOUNTS, "＋ Сделка без сигнал · EUR/USD") {
@@ -484,24 +487,23 @@ class ScreensTest {
         writeAtomic(f.cycle, JSON.encodeToString(CycleState.serializer(), f.cycleState().copy(lastRun = now - 120, moves = moves, movesAt = now - 600)))
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneChanceCard() = v63Moves().let { shoot("phone-56-chance-card", Tab.SIGNALS, "преди стопа") {
-        scrollTo("h-mine")
+        seg("Моите")
+        press(goldKey(), "Още ▾")
         compose.onAllNodesWithText("размах", substring = true)[0].performScrollTo()
     } }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneChanceHelp() = v63Moves().let { shoot("phone-57-chance-help", Tab.SIGNALS, "до стопа ÷", dialog = true) {
-        scrollTo("h-mine")
+        seg("Моите")
+        press(goldKey(), "Още ▾")
         compose.onAllNodesWithText("преди стопа", substring = true)[0].performScrollTo()
         compose.onAllNodesWithText("?")[0].performClick(); compose.waitForIdle()
     } }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsMove() = v63Moves().let { shoot("phone-58-signal-news-move", Tab.SIGNALS, "размах") {
-        scrollTo("h-active")
-        compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
-        compose.waitForIdle()
-        compose.onAllNodesWithText("размах", substring = true).onLast().performScrollTo()
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNewsMove() = v63Moves().let { shoot("phone-58-signal-news-move", Tab.SIGNALS, "Обикновено мести") {
+        scrollTo("su-s2")
+        compose.onAllNodesWithText("Обикновено мести", substring = true)[0].performScrollTo()
     } }
     // Версия 6.4: лотът по риска — „🧮 Колко лота?“, как е сметнат, при новина и без цена.
     private fun calcGold() {
+        seg("Моите")
         compose.onAllNodesWithText("🧮 Колко лота?")[0].performScrollTo().performClick(); compose.waitForIdle()
         chip("XAU/USD"); chip("Купувам")
         type("Стоп", "2636")
@@ -530,14 +532,10 @@ class ScreensTest {
             compose.onAllNodesWithText("Предложено", substring = true)[0].performScrollTo()
         }
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalLotWhy() = settings { it.copy(newsGuardMinutes = 0) }.let {
-        shoot("phone-63-signal-lot-why", Tab.SIGNALS, "Лотът по риска") {
-            scrollTo("h-active")
-            compose.onAllNodesWithText("USD/JPY · 1", substring = true)[0].performClick()
-            compose.waitForIdle()
-            compose.onAllNodesWithText("Супертренд + EMA · 4 часа")[0].performClick()
-            compose.waitForIdle()
-            compose.onAllNodesWithText("Лотът по риска", substring = true)[0].performScrollTo()
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalLotWhy() = v7().let {
+        shoot("phone-63-signal-lot-why", Tab.SIGNALS, "1 пипс =") {
+            press("su-v1", "Защо?")
+            compose.onAllNodesWithText("1 пипс =", substring = true)[0].performScrollTo()
         }
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNoPrice() {
@@ -545,7 +543,7 @@ class ScreensTest {
         // Без цена за златото: чакащият сигнал (без сделка по него) казва лота по своя вход и стоп.
         f.store.saveState(f.store.state().let { it.copy(quotes = it.quotes - "XAUUSD") })
         shoot("phone-64-signal-no-price", Tab.SIGNALS, "Лот по нивата на сигнала") {
-            scrollTo("g-XAUUSD")
+            scrollTo("su-s2")
             compose.onAllNodesWithText("Лот по нивата на сигнала", substring = true)[0].performScrollTo()
         }
     }
@@ -565,6 +563,7 @@ class ScreensTest {
             "EURCHF" to bg.tradepulse24.engine.Quote(0.9400, now - 300, "tiingo"), "USDCHF" to bg.tradepulse24.engine.Quote(0.8050, now - 300, "tiingo"))) })
     }
     private fun morePairs(button: String) {
+        seg("Моите")
         compose.onAllNodesWithText(button)[0].performScrollTo().performClick(); compose.waitForIdle()
         compose.onAllNodesWithText("Още 22", substring = true)[0].performScrollTo().performClick(); compose.waitForIdle()
         chip("EUR/CHF")
@@ -583,8 +582,110 @@ class ScreensTest {
             compose.onAllNodesWithText("Цел 1 (по желание)", substring = true)[0].performScrollTo()
         }
     }
-    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletStrategies() = shoot("tablet-6-strategies", Tab.STRATEGIES, "Препоръката, от най-вероятната")
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletStrategies() = shoot("tablet-6-strategies", Tab.SETTINGS, "Препоръката, от най-вероятната") { page("Стратегии") }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletAccounts() = shoot("tablet-5-accounts", Tab.ACCOUNTS, "Моите правила")
-    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = shoot("tablet-1-signals", Tab.SIGNALS, "Активни сигнали") { scrollTo("h-active") }
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletSignals() = v7().let { shoot("tablet-1-signals", Tab.SIGNALS, "Кой е най-добър сега") }
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletNews() = shoot("tablet-2-news", Tab.NEWS, "Нови работни места")
+
+    // ——— Версия 7: сигналите като напътствие ———
+    /** Ключът на картата на моята сделка по златото (Пробив на Дончиан). */
+    private fun goldKey() = "m-" + app.files.trades().open.first { it.pair == "XAUUSD" }.id
+
+    /** Ключът на картата на сделката на хартия по USD/JPY. */
+    private fun paperKey() = "m-" + app.files.trades().open.first { it.paper }.id
+
+    /**
+     * Двете поръчки по златото важат: стопът на продажбата е над цената (2649). В основния пример е 2641 — под цената 2646,2,
+     * т.е. продажбата вече не важи и се казва „само Buy Stop“.
+     */
+    private fun bothGold() {
+        val f = app.files
+        val run = f.run()!!
+        writeAtomic(f.signals, JSON.encodeToString(SignalRun.serializer(), run.copy(signals = run.signals.map { s ->
+            if (s.id == "s2") s.copy(orders = s.orders.map { if (it.dir < 0) it.copy(stop = 2649.0) else it }) else s })))
+    }
+
+    /**
+     * Повече сигнали за „Сега“: USD/CAD — влез сега (дневна), EUR/USD — сложи Buy Stop (суинг), XAU/USD — двете поръчки;
+     * GBP/USD — изчакай (новина за паунда след 20 мин), AUD/USD — пропусни (късно). Докладът за заетостта в САЩ е след nfpMinutes.
+     * Моите: поръчка Sell Stop по USD/CHF и сделката на хартия по USD/JPY, която чака „стоп и цел при брокера“.
+     */
+    private fun v7(nfpMinutes: Int = 150) {
+        val f = app.files
+        val now = nowSeconds()
+        settings { it.copy(rulesChosen = true) }
+        val old = f.run()!!
+        val extra = listOf(
+            Signal("v1", "graal-H1", "Светия Граал", "USDCAD", "USD/CAD", "H1", "1 час", "day", "open", signalTime = now - 1800,
+                why = "Отскок от EMA 20 в посоката на тренда.", dir = 1, fillPrice = 1.3820, fillTime = now - 1500, stop = 1.3800, stop0 = 1.3800, tp1 = 1.3850, tp2 = 1.3880,
+                exitRules = listOf("Стоп под последното дъно.", "Дневна — затваря до 22:00.")),
+            Signal("v2", "lib_psar_ema-D1", "Парабола + 200 EMA", "EURUSD", "EUR/USD", "D1", "1 ден", "swing", "pending", signalTime = now - 3600, validUntil = now + 20 * 3600,
+                orders = listOf(Order(1, "stop", 1.0868, 1.0826, 1.0910, 1.0952)), why = "Параболата обърна нагоре над 200 EMA — купува при пробив на върха.",
+                exitRules = listOf("Стоп: 1.5 × ATR(14) от входа.")),
+            Signal("v3", "book_role_reversal-H1", "Role Reversal · пробив и ретест", "GBPUSD", "GBP/USD", "H1", "1 час", "day", "open", signalTime = now - 2700,
+                why = "Пробив и ретест на 1,2700.", dir = 1, fillPrice = 1.2704, fillTime = now - 2400, stop = 1.2684, stop0 = 1.2684, tp1 = 1.2734, tp2 = 1.2764,
+                exitRules = listOf("Изход при затваряне под EMA 20 или след 20 свещи.", "Дневният H1 вариант затваря до 22:00.")),
+            Signal("v4", "lib_triple_supertrend-H4", "Тройно Supertrend", "AUDUSD", "AUD/USD", "H4", "4 часа", "swing", "open", signalTime = now - 4 * 3600,
+                why = "И трите Supertrend обърнаха надолу.", dir = -1, fillPrice = 0.6540, fillTime = now - 4 * 3600 + 600, stop = 0.6570, stop0 = 0.6570),
+            Signal("v5", "day_v3_rev_book_role_reversal-H1", "Role Reversal · пробив и ретест · преработка · дневен лимит", "USDCHF", "USD/CHF", "H1", "1 час", "day", "pending",
+                signalTime = now - 1200, validUntil = now + 3 * 3600, orders = listOf(Order(-1, "stop", 0.8030, 0.8052, 0.7998, null)), why = "Пробив надолу и ретест."),
+        )
+        writeAtomic(f.signals, JSON.encodeToString(SignalRun.serializer(), old.copy(signals = old.signals + extra)))
+        f.store.saveState(f.store.state().let { it.copy(quotes = it.quotes + mapOf(
+            "USDCAD" to bg.tradepulse24.engine.Quote(1.3822, now - 300, "tiingo"), "GBPUSD" to bg.tradepulse24.engine.Quote(1.2707, now - 300, "tiingo"),
+            "AUDUSD" to bg.tradepulse24.engine.Quote(0.6515, now - 300, "tiingo"), "USDCHF" to bg.tradepulse24.engine.Quote(0.8050, now - 300, "tiingo"))) })
+        // Докладът за заетостта — след nfpMinutes; новина за паунда — след 20 мин.
+        val cal = f.calendar()
+        val events = cal.events.map { if (it.id == "e1") it.copy(time = now + nfpMinutes * 60L) else it } +
+            CalendarEvent("e7", now + 1200, "GBP", "BOE Gov Bailey Speaks", "high", titleBg = "Говори управителят на Английската банка")
+        writeAtomic(f.calendar, JSON.encodeToString(CalendarState.serializer(), cal.copy(events = events)))
+        fun move(pair: String, cur: String, typical: Double) = bg.tradepulse24.engine.Chance.NewsMove(pair, cur, 14, typical, typical * 2.3, typical / 3, now - 50 * 86400L)
+        val moves = listOf(move("XAUUSD", "USD", 9.0), move("USDJPY", "USD", 0.35), move("EURUSD", "USD", 0.0018), move("USDCAD", "USD", 0.0016), move("GBPUSD", "GBP", 0.0015))
+        writeAtomic(f.cycle, JSON.encodeToString(CycleState.serializer(), f.cycleState().copy(moves = moves, movesAt = now - 600)))
+        // Моите: без сделката по EUR/USD в FTMO; на хартия по USD/JPY — първата стъпка след „Влязох“; поръчка Sell Stop по USD/CHF.
+        val book = f.trades()
+        val order = bg.tradepulse24.engine.MyTrades.place(extra[4], -1, "stop", 0.8030, 0.2, 0.8052, 0.7998, null, now - 900, "USD")
+        f.saveTrades(bg.tradepulse24.engine.MyTrades.addOrder(book.copy(open = book.open.filter { it.id != "f5" }
+            .map { if (it.paper) it.copy(todo = listOf(bg.tradepulse24.engine.MyTrades.TODO_LEVELS)) else it }), order))
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneOrderForm() = v7().let { shoot("phone-68-order-form", Tab.SIGNALS, "Вид: Buy Stop") {
+        press("su-v2", "✅ Сложих поръчката")
+        compose.onAllNodesWithText("Вид: Buy Stop")[0].performScrollTo()
+    } }
+    /** Двете поръчки: всяка със свой лот по своя стоп — както в „СЕГА“ (Buy Stop 0,02, Sell Stop 0,01). */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneOcoForm() = v7().also { bothGold() }.let { shoot("phone-69-oco-form", Tab.SIGNALS, "Предложено 0,01 лота") {
+        press("su-s2", "✅ Сложих поръчката")
+        compose.onAllNodesWithText("Запиши двете", substring = true)[0].performScrollTo()
+        assertTrue(compose.onAllNodesWithText("Предложено 0,02 лота", substring = true).fetchSemanticsNodes().isNotEmpty())
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneOrderCard() = v7().let { shoot("phone-70-order-card", Tab.SIGNALS, "Чака цената") { seg("Моите") } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneOrderNews() = v7(nfpMinutes = 25).let { shoot("phone-71-order-news", Tab.SIGNALS, "по-сигурно изтрий поръчката") { seg("Моите") } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneTradeTodo() = v7().let { shoot("phone-72-trade-todo", Tab.SIGNALS, "Сложи при брокера стоп") {
+        seg("Моите")
+        scrollTo(paperKey())
+        compose.onAllNodesWithText("✅ Направих го")[0].performScrollTo()
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneEnterNews() = v7().let { shoot("phone-73-enter-news", Tab.SIGNALS, "Внимание: новина по пътя на сделката") {
+        press("su-v1", "✅ Влязох")
+        compose.onAllNodesWithText("Внимание: новина по пътя на сделката", substring = true)[0].performScrollTo()
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSkip() = v7().let { shoot("phone-74-skip", Tab.SIGNALS, "Късно") {
+        scrollTo("h-skip")
+        compose.onAllNodesWithText("Покажи защо")[0].performClick(); compose.waitForIdle()
+        scrollTo("su-v4")
+    } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneWaitNews() = v7().let { shoot("phone-75-wait-news", Tab.SIGNALS, "новина за GBP") { scrollTo("h-wait") } }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneBest() = v7().let { shoot("phone-76-best", Tab.SIGNALS, "Ако влизаш само в една сделка") { scrollTo("best") } }
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun tabletMine() = v7().let { shoot("tablet-7-mine", Tab.SIGNALS, "Чака цената") { seg("Моите") } }
+    /** От двете поръчки по златото важи само Buy Stop: цената (2646,2) мина стопа на продажбата (2641). */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneOneOfTwo() = v7().let { shoot("phone-77-one-of-two", Tab.SIGNALS, "✖ Sell Stop 2630 — не: цената мина стопа ѝ (2641)") {
+        scrollTo("su-s2")
+    } }
+    /** „Защо?“: накъде мести новината (заетостта в САЩ) при по-добри и по-слаби данни — срещу покупката на EUR/USD или в нейна полза. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneWhyNews() = v7().let {
+        shoot("phone-78-why-news", Tab.SIGNALS, "📰 По-добри данни за USD → EUR/USD ↓ — срещу покупката; по-слаби данни — в нейна полза.") {
+            press("su-v2", "Защо?")
+            compose.onAllNodesWithText("📰 По-добри данни за USD", substring = true)[0].performScrollTo()
+        }
+    }
 }

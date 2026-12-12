@@ -54,7 +54,10 @@ class TradePulseApp : Application() {
 
 val Context.tp: TradePulseApp get() = applicationContext as TradePulseApp
 
-fun nowSeconds(): Long = System.currentTimeMillis() / 1000
+/** Часовникът на приложението. В тестовете за екраните се заковава — снимките са еднакви, когато и да вървят (и в събота). */
+object AppClock { @Volatile var fixed: Long? = null }
+
+fun nowSeconds(): Long = AppClock.fixed ?: (System.currentTimeMillis() / 1000)
 
 object Runner {
     /** Цикъл + известия + глас. Ползва се и от фоновата работа, и от бутона „Обнови“. */
@@ -155,7 +158,13 @@ object Notifier {
             a.kind == "brief" || a.kind == "review" -> BRIEF
             else -> NEWS
         }
-        val tab = when (a.kind) { "signal", "trade" -> "signals"; "prop", "review" -> "accounts"; else -> "news" }
+        // За моя сделка или поръчка — „Сигнали“ → „Моите“ (там е указанието какво да направиш); сметките — „Сметки“.
+        val tab = when {
+            a.kind == "prop" || a.kind == "review" -> "accounts"
+            a.about.isNotEmpty() || a.kind == "trade" -> "mine"
+            a.kind == "signal" -> "signals"
+            else -> "news"
+        }
         val intent = Intent(context, MainActivity::class.java).putExtra(EXTRA_TAB, tab).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(context, a.key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(context, channel)

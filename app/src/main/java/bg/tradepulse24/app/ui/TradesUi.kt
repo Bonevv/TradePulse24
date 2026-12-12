@@ -1,6 +1,7 @@
 package bg.tradepulse24.app.ui
 
 import android.content.ClipData
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -56,6 +58,7 @@ import bg.tradepulse24.engine.PropStatus
 import bg.tradepulse24.engine.Risk
 import bg.tradepulse24.engine.Signal
 import bg.tradepulse24.engine.Speech
+import bg.tradepulse24.engine.Guide as TradeGuide
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -112,24 +115,43 @@ internal fun InlineForm(title: String, content: @Composable () -> Unit, confirm:
 }
 
 /**
- * „Влязох“: записва сделката с връзка към сигнала. Входът, стопът и целите са от сигнала; лотът — от пазача по сметката и „Моите правила“.
- * Избираш в кои сметки си влязъл (по подразбиране — основната); за всяка лотът е по най-лошия случай, а пазачът казва какво пречи.
- * Какво е предложил пазачът се записва — за „по правилата“ и „Пътят“. При две противоположни чакащи поръчки първо се избира посоката.
+ * „✅ Влязох“ / „✅ Сложих поръчката“: записва сделката (или поръчката, която чака цената при брокера) с връзка към сигнала.
+ * Входът, стопът и целите са от плана; лотът — от пазача по сметката и „Моите правила“. Избираш в кои сметки (по подразбиране — основната);
+ * за всяка лотът е по най-лошия случай, а пазачът казва какво пречи. Какво е предложил пазачът се записва — за „по правилата“ и „Пътят“.
+ * asOrder — започва с „📋 Сложих поръчка“; level — входът от плана (нивото на поръчката или цената сега).
+ * Две поръчки в двете посоки — по подразбиране „Двете“: всяка със свой лот по своя стоп (както в „СЕГА“) — рискът е в правилата,
+ * която и да се задейства. Поръчка, чийто стоп цената вече е минала, не се предлага.
+ * Отгоре — второто предупреждение за важна новина по пътя на сделката (първото е в картата на сигнала).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, onDismiss: () -> Unit) {
+fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, asOrder: Boolean = false, level: Double? = null, onDismiss: () -> Unit) {
     val quote = state.prices.quotes[s.pair]?.price
     val dirs = if (s.status == "open") listOf(s.direction) else s.orders.map { it.dir }.distinct().ifEmpty { listOf(s.direction) }.filter { it != 0 }
-    var dir by rememberSaveable(s.id) { mutableStateOf(dirs.singleOrNull() ?: 0) }
+    var order by rememberSaveable(s.id + "mode") { mutableStateOf(asOrder) }
+    // Двете поръчки на стратегията (която се задейства първа, отменя другата) — само при „Сложих поръчка“.
+    // Поръчка, чийто стоп цената вече е минала, не важи — не се предлага (от двете остава другата).
+    val legs2 = if (s.status == "open") emptyList() else s.orders.filter { it.entry != null && it.dir != 0 }.distinctBy { it.dir }
+        .filter { o -> quote == null || o.stop == null || (quote - o.stop!!) * o.dir > 0 }.map { o ->
+            OrderLeg(o.dir, MyTrades.orderType(o.dir, o.entry!!, quote, if (o.type == "limit") "limit" else "stop"), o.entry!!, o.stop, o.tp1, o.tp2)
+        }
+    val two = legs2.size > 1
+    var both by rememberSaveable(s.id + "both") { mutableStateOf(two) }
+    val oco = order && both && two
+    var dir by rememberSaveable(s.id) { mutableStateOf(dirs.singleOrNull() ?: legs2.singleOrNull()?.dir ?: 0) }
     val draft = if (dir != 0) MyTrades.draft(s, dir, if (s.status == "open") null else quote) else null
-    var entry by rememberSaveable(s.id, dir) { mutableStateOf(field(draft?.entry, s.pair)) }
+    // Входът: поръчка — нивото ѝ (от плана или на стратегията); сделка — цената при брокера (предложена: текущата).
+    val orderLevel = level?.takeIf { dirs.size == 1 } ?: s.orders.firstOrNull { it.dir == dir }?.entry ?: draft?.entry
+    val tradeLevel = (if (s.status == "open") quote else null) ?: draft?.entry
+    var entry by rememberSaveable(s.id, dir, order) { mutableStateOf(field(if (order) orderLevel else tradeLevel, s.pair)) }
     var stop by rememberSaveable(s.id, dir) { mutableStateOf(field(draft?.stop, s.pair)) }
     var tp1 by rememberSaveable(s.id, dir) { mutableStateOf(field(draft?.tp1, s.pair)) }
     var tp2 by rememberSaveable(s.id, dir) { mutableStateOf(field(draft?.tp2, s.pair)) }
     // Избраните сметки ("-" = без сметка) — като текст, за да преживеят завъртане на екрана. По подразбиране — основната.
     var chosenText by rememberSaveable(s.id + "acc") { mutableStateOf(state.accounts.main?.id ?: NONE) }
     var custom by rememberSaveable(s.id + "lots") { mutableStateOf(mapOf<String, String>()) }
+    // Лотовете на втората поръчка при „Двете“ (на първата — custom).
+    var customB by rememberSaveable(s.id + "lotsB") { mutableStateOf(mapOf<String, String>()) }
     var override by rememberSaveable(s.id + "ovr") { mutableStateOf(false) }
     var note by rememberSaveable(s.id) { mutableStateOf("") }
     // „Следвай стратегията“ (нивата ѝ) или „Моите нива“ (полетата се променят).
@@ -137,18 +159,57 @@ fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, onDismiss: () -
     val e = parse(entry)
     val stopValue = parse(stop)
     val wrongStop = e != null && stopValue != null && dir != 0 && (e - stopValue) * dir <= 0
-    val pick = Pick(state, chosenText, custom, s.pair, dir, e, stopValue, prefill = true)
-    InlineForm("✅ Влязох · ${s.pairName.ifEmpty { Instruments.get(s.pair)?.name ?: s.pair }}",
+    // Видът на една поръчка — по нивото спрямо цената сега (Buy над цената — Stop, под нея — Limit).
+    val fallbackType = s.orders.firstOrNull { it.dir == dir }?.type?.takeIf { it == "limit" || it == "stop" } ?: "limit"
+    val type = if (dir != 0 && e != null) MyTrades.orderType(dir, e, quote, fallbackType) else fallbackType
+    val typeName = (if (dir > 0) "Buy " else "Sell ") + (if (type == "limit") "Limit" else "Stop")
+    // При двете поръчки — сметките са общи, а лотът на всяка е по нейния стоп; новината се мери по по-далечния стоп.
+    val picks = if (oco) legs2.mapIndexed { i, l -> l to Pick(state, chosenText, if (i == 0) custom else customB, s.pair, l.dir, l.entry, l.stop, prefill = true) } else emptyList()
+    val pick = picks.firstOrNull()?.second ?: Pick(state, chosenText, custom, s.pair, dir, e, stopValue, prefill = true)
+    val all = picks.map { it.second }.ifEmpty { listOf(pick) }
+    val wide = legs2.maxByOrNull { l -> l.stop?.let { abs(l.entry - it) } ?: 0.0 }
+    val risk = if (oco) wide?.stop?.let { abs(wide.entry - it) } else e?.let { x -> stopValue?.let { abs(x - it) } }
+    val ahead = remember(s.id, risk, state.calendar, state.cycle.moves, state.now / 60) {
+        TradeGuide.newsAhead(s.pair, risk, TradeGuide.horizon(s, state.run?.hold(s.key), state.now), state.calendar.events, state.cycle.moves, state.now)
+    }
+    val name = s.pairName.ifEmpty { Instruments.get(s.pair)?.name ?: s.pair }
+    InlineForm((if (order) "📋 Сложих поръчката · " else "✅ Влязох · ") + name,
         content = {
             Column {
-                Hint("По сигнал: ${s.strategyName} · ${s.tfLabel} · ${MarketTime.label(s.signalTime, state.now)}")
-                if (dirs.size > 1) {
+                // Второто предупреждение: важна новина, докато сделката обикновено е отворена.
+                ahead?.takeIf { it.level >= TradeGuide.Level.MEDIUM }?.let { NewsWarning(it, s.pair, state.now, order) }
+                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(order, { order = true }, label = { Text("📋 Сложих поръчка", fontSize = 13.sp) })
+                    FilterChip(!order, { order = false }, label = { Text("✅ Вече съм в сделка", fontSize = 13.sp) })
+                }
+                Hint(if (order) "Поръчката чака цената при брокера. Сложи стопа и целта заедно с нея — тогава всичко е готово, дори да не гледаш. " +
+                    "Стигне ли цената входа, я правя сделка тук и я следя; отмени ли я стратегията — казвам ти да я изтриеш."
+                    else "Сделката вече е отворена при брокера — въведи цената, на която е изпълнена.")
+                Hint("По сигнал: ${s.strategyName} · ${s.tfLabel} · ${MarketTime.label(s.signalTime, state.now)}", Muted)
+                if (order && two) {
+                    Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(both, { both = true }, label = { Text("Двете", fontSize = 12.sp) })
+                        for (l in legs2) FilterChip(!both && dir == l.dir, { both = false; dir = l.dir }, label = { Text("Само " + (if (l.dir > 0) "Buy " else "Sell ") + (if (l.type == "limit") "Limit" else "Stop"), fontSize = 12.sp) })
+                    }
+                } else if (!order && dirs.size > 1) {
                     Hint("Две поръчки — в коя посока влезе?")
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (d in dirs) FilterChip(dir == d, { dir = d }, label = { Text(if (d > 0) "Купих" else "Продадох") })
                     }
-                } else if (dir != 0) Text(if (dir > 0) "Покупка" else "Продажба", color = dirColor(dir), fontWeight = FontWeight.SemiBold)
-                if (dir != 0) {
+                }
+                if (oco) {
+                    Hint("Сложи двете при брокера, всяка със стоп и цел. Която се задейства първа — изтрий другата (ще ти кажа). " +
+                        "Лотът на всяка е по нейния стоп — така рискът е в правилата, която и да се изпълни.")
+                    AccountChips(pick) { chosenText = pick.toggle(it) }
+                    picks.forEachIndexed { i, (l, p) ->
+                        Text((if (l.dir > 0) "Buy " else "Sell ") + (if (l.type == "limit") "Limit" else "Stop") + " ${px(l.entry, s.pair)}" +
+                            (l.stop?.let { " · стоп ${px(it, s.pair)}" } ?: "") + ((l.tp1 ?: l.tp2)?.let { " · цел ${px(it, s.pair)}" } ?: ""),
+                            color = dirColor(l.dir), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+                        AccountRows(p, { chosenText = p.toggle(it) }, chips = false) { id, v -> if (i == 0) custom = custom + (id to v) else customB = customB + (id to v) }
+                    }
+                } else if (dir != 0) {
+                    if (order) Text("Вид: $typeName", color = dirColor(dir), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+                    else if (dirs.size == 1) Text(if (dir > 0) "Покупка" else "Продажба", color = dirColor(dir), fontWeight = FontWeight.SemiBold)
                     Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(follow, {
                             follow = true
@@ -158,10 +219,10 @@ fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, onDismiss: () -
                     }
                     Hint(modeHint(follow))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                        NumberField("Цена на входа", entry, Modifier.weight(1f)) { entry = it }
+                        NumberField(if (order) "Вход на поръчката" else "Цена на входа", entry, Modifier.weight(1f)) { entry = it }
                         NumberField("Стоп", stop, Modifier.weight(1f), enabled = !follow) { stop = it }
                     }
-                    if (s.status != "open" && quote != null) Hint("Текуща цена ${px(quote, s.pair)} — смени я с цената от брокера.")
+                    if (quote != null && (order || s.status != "open")) Hint("Сега ${px(quote, s.pair)}" + (if (order) " — входът е нивото на поръчката, не текущата цена." else " — смени я с цената от брокера."))
                     if (wrongStop) Hint("Стопът е от грешната страна на входа.", Warn)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         NumberField("Цел 1", tp1, Modifier.weight(1f), enabled = !follow) { tp1 = it }
@@ -182,24 +243,41 @@ fun EnterTradeForm(s: Signal, state: UiState, vm: MainViewModel, onDismiss: () -
                         }
                     }
                     AccountRows(pick, { chosenText = pick.toggle(it) }) { id, v -> custom = custom + (id to v) }
-                    if (pick.blocked) Row(verticalAlignment = Alignment.CenterVertically) {
-                        val pause = pick.guards.values.filter { it.blocked }.all { it.newsOnly }
-                        Checkbox(override, { override = it })
-                        Hint((if (pause) "Сега е пауза за новина." else "Пазачът казва „не“.") +
-                            " Записвам само ако вече си влязъл при брокера — сделката остава отбелязана като извън правилата.", if (pause) Warn else Sell)
-                    }
+                }
+                if ((oco || dir != 0) && all.any { it.blocked }) Row(verticalAlignment = Alignment.CenterVertically) {
+                    val pause = all.flatMap { it.guards.values }.filter { it.blocked }.all { it.newsOnly }
+                    Checkbox(override, { override = it })
+                    Hint((if (pause) "Сега е пауза за новина." else "Пазачът казва „не“.") +
+                        (if (order) " Записвам само ако вече си я сложил при брокера" else " Записвам само ако вече си влязъл при брокера") +
+                        " — остава отбелязана като извън правилата.", if (pause) Warn else Sell)
+                }
+                if (oco || dir != 0) {
                     OutlinedTextField(note, { note = it.take(200) }, Modifier.fillMaxWidth(), label = { Text("Бележка (по желание)", fontSize = 12.sp) }, maxLines = 2)
-                    Hint("Записва се само в телефона. " + (if (state.settings.autoClose) "Затварям я в дневника при стоп, цел или изход на стратегията и ти казвам какво да направиш при брокера — " +
-                        "там я затваряш ти (или стопът и целта, ако си ги сложил)." else "Следя стопа, целите и стратегията и напомням; затваряш с „Затвори“.") + " Брокерът не се пипа.")
+                    Hint("Записва се само в телефона. Брокерът не се пипа — " + when {
+                        order -> "поръчката, стопа и целта слагаш ти."
+                        state.settings.autoClose -> "затварям я в дневника при стоп, цел или изход на стратегията и ти казвам какво да направиш там."
+                        else -> "следя стопа, целите и стратегията и напомням; затваряш с „Затвори“."
+                    })
                 }
             }
         },
         confirm = {
-            Button(onClick = {
-                vm.enterTrades(s, dir, e!!, pick.entries { pick.guards[it]?.blocked == true }, stopValue, parse(tp1), parse(tp2), note,
-                    follow && MyTrades.sameAsSignal(s, dir, stopValue, parse(tp1), parse(tp2)))
-                onDismiss()
-            }, enabled = dir != 0 && e != null && e > 0 && pick.ready && !wrongStop && (!pick.blocked || override)) { Text(if (pick.rows.size > 1) "Запиши в ${pick.rows.size}" else "Запиши") }
+            val outside = { p: Pick -> { id: String -> p.guards[id]?.blocked == true } }
+            val ok = all.all { it.ready } && (all.none { it.blocked } || override)
+            val many = if (pick.rows.size > 1) " в ${pick.rows.size}" else ""
+            when {
+                oco -> Button(onClick = { vm.placeOrders(s, picks.map { (l, p) -> l to p.entries(outside(p)) }, note, true); onDismiss() }, enabled = ok) { Text("Запиши двете$many") }
+                order -> Button(onClick = {
+                    vm.placeOrders(s, listOf(OrderLeg(dir, type, e!!, stopValue, parse(tp1), parse(tp2)) to pick.entries(outside(pick))), note,
+                        follow && MyTrades.sameAsSignal(s, dir, stopValue, parse(tp1), parse(tp2)))
+                    onDismiss()
+                }, enabled = dir != 0 && e != null && e > 0 && !wrongStop && ok) { Text("Запиши поръчката$many") }
+                else -> Button(onClick = {
+                    vm.enterTrades(s, dir, e!!, pick.entries(outside(pick)), stopValue, parse(tp1), parse(tp2), note,
+                        follow && MyTrades.sameAsSignal(s, dir, stopValue, parse(tp1), parse(tp2)))
+                    onDismiss()
+                }, enabled = dir != 0 && e != null && e > 0 && !wrongStop && ok) { Text("Запиши$many") }
+            }
         },
         dismiss = { TextButton(onClick = onDismiss) { Text("Отказ") } })
 }
@@ -244,16 +322,23 @@ internal class Pick(state: UiState, chosenText: String, private val custom: Map<
         rows.map { id -> Entered(accounts.firstOrNull { it.id == id }, lots(id)!!, suggested(id), statuses[id]?.riskPct, outside(id)) }
 }
 
-/** Избор на сметките и лотът за всяка: какво предлага пазачът и какво пречи. */
+/** Кои сметки: докосване избира или маха (и „Без сметка“). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AccountRows(p: Pick, onToggle: (String) -> Unit, onLots: (String, String) -> Unit) {
+private fun AccountChips(p: Pick, onToggle: (String) -> Unit) {
     val accounts = p.accounts
     if (accounts.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (a in accounts.sortedBy { p.order(it.id) }) FilterChip(a.id in p.chosen, { onToggle(a.id) }, label = { Text((if (a.paper) "📝 " else "") + a.name, fontSize = 12.sp) })
         FilterChip(NONE in p.chosen, { onToggle(NONE) }, label = { Text("Без сметка", fontSize = 12.sp) })
     }
     if (accounts.isNotEmpty() && p.rows.isEmpty()) Hint("Избери сметка (или „Без сметка“).", Warn)
+}
+
+/** Избор на сметките (chips — изборът е тук, а не над двете поръчки) и лотът за всяка: какво предлага пазачът и какво пречи. */
+@Composable
+private fun AccountRows(p: Pick, onToggle: (String) -> Unit, chips: Boolean = true, onLots: (String, String) -> Unit) {
+    val accounts = p.accounts
+    if (chips) AccountChips(p, onToggle)
     for (id in p.rows) {
         val a = accounts.firstOrNull { it.id == id }
         val g = p.guards[id]
@@ -577,25 +662,18 @@ internal fun ChanceLine(r: Chance.Reach, pair: String) {
     }
 }
 
-/** Стоп или цел, който се копира с докосване (за брокера). */
-@Composable
-private fun CopyStat(label: String, value: Double?, pair: String, color: androidx.compose.ui.graphics.Color, vm: MainViewModel) {
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    Stat(label, px(value, pair), color, Modifier.clickable(enabled = value != null) {
-        val text = plain(value!!, pair)
-        scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("TradePulse24", text))) }
-        vm.say("Копирано: $text — постави го при брокера.")
-    })
-}
-
-/** Отворена моя сделка: от кой сигнал е, резултат сега, стоп и цели (копират се), колко може да спечели, взетите части и какво прави стратегията. */
+/**
+ * Отворена моя сделка: горе — инструментът, посоката, лотът и резултатът сега; кутията „СЕГА“ — какво да направиш при брокера
+ * (стоп и цел, преместване на стопа, преди новина, затваряне), с нивата (докосване копира числото) и бутона за стъпката.
+ * Под нея — следващата новина и бутоните; подробностите (колко може да спечели, частите, как се следи) — в „Още“.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
     var closing by rememberSaveable(t.id + "c") { mutableStateOf(false) }
     var editing by rememberSaveable(t.id + "e") { mutableStateOf(false) }
     var deleting by rememberSaveable(t.id + "d") { mutableStateOf(false) }
+    var more by rememberSaveable(t.id + "m") { mutableStateOf(false) }
     val quotes = { p: String -> state.prices.quotes[p]?.price }
     val quote = state.prices.quotes[t.pair]
     val pnl = quote?.let { q -> MyTrades.pnl(t, q.price, quotes) }
@@ -604,67 +682,110 @@ fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
     val auto = state.settings.autoClose && !t.held
     val now = pnl?.money?.let { it + (taken ?: 0.0) }
     val color = when { pnl == null -> Muted; (now ?: pnl.pips) >= 0 -> Buy; else -> Sell }
-    Panel(border = dirColor(t.dir)) {
+    val step = remember(t, signal, quote, state.calendar, state.cycle.moves, state.now / 60) {
+        TradeGuide.forTrade(t, signal, quote, state.calendar.events, state.cycle.moves, state.now)
+    }
+    Panel(Modifier.animateContentSize(), border = dirColor(t.dir)) {
+        // Горе: инструментът и печалбата сега; под тях — посоката и лотът, а вдясно пипсовете и R (за цялата позиция, с взетите части).
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(t.pairName, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(6.dp))
-            Pill((if (t.dir > 0) "КУПИХ " else "ПРОДАДОХ ") + num(t.lots) + " лота", dirColor(t.dir))
-            if (t.paper) { Spacer(Modifier.width(4.dp)); Pill("ХАРТИЯ", Muted) }
+            Text(t.pairName, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            if (pnl != null) Column(horizontalAlignment = Alignment.End) {
-                Text(now?.let { "${signed(it)} ${pnl.currency}" } ?: "${signed(pnl.pips, 1)} п.", color = color, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                // R — за цялата позиция (с взетите части), както ще е в историята.
-                Text("${signed(pnl.pips, 1)} пипса" + (quote.let { MyTrades.totalR(t, it.price) }?.let { " · ${signed(it)}R" } ?: ""), color = color, fontSize = 12.sp)
-            }
+            if (pnl != null) Text(now?.let { "${signed(it)} ${pnl.currency}" } ?: "${signed(pnl.pips, 1)} п.", color = color, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         }
-        Text((if (t.noSignal) "Без сигнал · записана на ръка" else "По сигнал: ${t.strategyName} · ${t.tfLabel}") +
+        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Tag((if (t.dir > 0) "▲ КУПИХ " else "▼ ПРОДАДОХ ") + num(t.lots) + " лота", dirColor(t.dir))
+                if (t.paper) Tag("ХАРТИЯ", Muted)
+            }
+            if (pnl != null) Text("${signed(pnl.pips, 1)} пипса" + (quote.let { MyTrades.totalR(t, it.price) }?.let { " · ${signed(it)}R" } ?: ""),
+                color = color, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+        }
+        Text((if (t.noSignal) "Без сигнал · записана на ръка" else "${t.strategyName} · ${t.tfLabel}") +
             (if (t.account != null) " · ${t.accountName.ifBlank { state.accounts.get(t.account)?.name ?: "сметка" }}" else ""),
             fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 2.dp))
-        Hint("Влязох ${MarketTime.label(t.openedAt, state.now)} на ${px(t.entry, t.pair)}" + (if (t.fills.isNotEmpty()) " с ${num(t.lots0)} лота" else "") +
-            (quote?.let { " · сега ${px(it.price, t.pair)} (${MarketTime.label(it.time, state.now)})" } ?: " · няма текуща цена"))
-        FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Stat("Вход", px(t.entry, t.pair))
-            CopyStat("Стоп", t.stop, t.pair, Sell, vm); CopyStat("Цел 1", t.tp1, t.pair, Buy, vm); CopyStat("Цел 2", t.tp2, t.pair, Buy, vm)
+        signal?.let { s -> StyleBadge(TradeGuide.style(s, state.run?.hold(s.key)), Modifier.padding(top = 6.dp)) }
+        NowBox(step) {
+            if (step.detail.isNotBlank()) NowText(step.detail)
+            LevelsRow(t.pair, vm, listOf(Triple("Вход", t.entry, MaterialTheme.colorScheme.onSurface), Triple("Стоп", t.stop, Sell),
+                Triple(if (t.tp2 != null && !t.firstDone) "Цел 1" else "Цел", t.tp1?.takeIf { !t.firstDone || t.tp2 == null }, Buy), Triple("Цел 2", t.tp2, Buy)))
+            val ack = step.ack
+            FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (step.act) {
+                    TradeGuide.Act.DONE -> if (ack != null) Button(onClick = { vm.ackTrade(t.id, ack, TradeGuide.Act.DONE) }) { Text(if (step.tone > 0) "✅ Разбрах" else "✅ Направих го") }
+                    TradeGuide.Act.BREAKEVEN -> if (ack != null) Button(onClick = { vm.ackTrade(t.id, ack, TradeGuide.Act.BREAKEVEN) }) { Text("✅ Преместих го") }
+                    TradeGuide.Act.CLOSE -> {
+                        Button(onClick = { closing = true; editing = false }) { Text("Затвори") }
+                        if (ack != null) OutlinedButton(onClick = { vm.ackTrade(t.id, ack, TradeGuide.Act.DONE) }) { Text("Държа я") }
+                    }
+                    TradeGuide.Act.STOP -> Button(onClick = { editing = true; closing = false }) { Text("Въведи стопа") }
+                    TradeGuide.Act.NONE -> {}
+                }
+            }
         }
+        // Следващата важна новина (до 12 ч.), ако не е вече в указанието горе.
+        Impact.relevant(t.pair, state.calendar.events).filter { !it.tentative && it.time in state.now..(state.now + 12 * 3600) }.minByOrNull { it.time }
+            ?.takeIf { e -> !step.detail.contains(e.titleBg.ifEmpty { e.title }) }?.let { e ->
+                Text("📰 ${MarketTime.label(e.time, state.now)} · ${e.currency} ${e.titleBg.ifEmpty { e.title }} · ${TradeGuide.NEWS_LEAD} мин преди нея ще ти кажа какво да направиш",
+                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Warn, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        if (t.held) Hint("⏸ Върната отворена: не я затварям сама, докато не смениш стопа или целите (или „Следвай стратегията“). Напомнянията остават.", Warn)
+        if (!auto && "sl" in t.alerts) Hint("⚠ Цената стигна стопа — ако брокерът я затвори, натисни „Затвори“.", Sell)
+        Hint("Влязох ${MarketTime.label(t.openedAt, state.now)} на ${px(t.entry, t.pair)}" + (if (t.fills.isNotEmpty()) " с ${num(t.lots0)} лота" else "") +
+            (quote?.let { " · сега ${px(it.price, t.pair)} (${MarketTime.label(it.time, state.now)})" } ?: " · няма текуща цена"), Muted)
+        FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (step.act != TradeGuide.Act.CLOSE) OutlinedButton(onClick = { closing = !closing; editing = false }) { Text("Затвори") }
+            OutlinedButton(onClick = { editing = !editing; closing = false }) { Text("Стоп и цели") }
+            if (signal != null) OutlinedButton(onClick = { vm.chartFor(t) }) { Text("📈") }
+            TextButton(onClick = { more = !more }) { Text(if (more) "Скрий ▴" else "Още ▾") }
+        }
+        if (closing) CloseTradeForm(t, state, vm) { closing = false }
+        if (editing) EditTradeForm(t, signal, vm, onDelete = { editing = false; deleting = true }) { editing = false }
+        if (more) TradeMore(t, state, vm, signal, quote?.price, auto)
+    }
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Да изтрия ли сделката?") },
+        text = { Text("Изтриването не я записва в историята. Ако сделката е приключила, по-добре „Затвори“.") },
+        confirmButton = { TextButton(onClick = { vm.deleteTrade(t.id); deleting = false }) { Text("Изтрий", color = Sell) } },
+        dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отказ") } })
+}
+
+/** „Още“ при моя сделка: колко може да спечели, целта преди стопа, новината, взетите части, как се следи, стратегията, бележката, последното известие. */
+@Composable
+private fun TradeMore(t: MyTrade, state: UiState, vm: MainViewModel, signal: Signal?, price: Double?, auto: Boolean) {
+    val quotes = { p: String -> state.prices.quotes[p]?.price }
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)).padding(10.dp)) {
         // Колко може да спечели — целият резултат при стопа и при целта (с вече взетите части).
         val half = if (t.follow) signal?.let { Payoff.half(it) } ?: 0.5 else 0.5
         Payoff.trade(t, half, Payoff.stats(vm.catalog.eval(t.strategy, t.pair)), quotes)?.let {
-            Text("🎯 $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
+            Text("🎯 $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
         }
         // Целта преди стопа по разстоянието — мени се с цената; посоката не се гадае.
-        quote?.let { Chance.reach(t, it.price) }?.let { r -> ChanceLine(r, t.pair) }
-        // Следващата важна новина за валутите на сделката (до 12 ч.): в полза или срещу нея и колко обикновено мести инструмента.
+        price?.let { Chance.reach(t, it) }?.let { r -> ChanceLine(r, t.pair) }
+        // Следващата важна новина: в полза или срещу сделката и колко обикновено мести инструмента.
         Impact.relevant(t.pair, state.calendar.events).filter { !it.tentative && it.time in state.now..(state.now + 12 * 3600) }.minByOrNull { it.time }?.let { e ->
-            Text("📰 ${MarketTime.label(e.time, state.now)} · ${e.currency} ${e.titleBg.ifEmpty { e.title }}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Warn,
-                lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
-            MyNews.before(e, listOf(t))?.lines?.firstOrNull()?.let { Hint(it.removePrefix("${MyNews.MINE} "), MaterialTheme.colorScheme.onSurfaceVariant) }
-            Chance.moveLine(Chance.find(state.cycle.moves, t.pair, e.currency), Chance.stopDistance(listOf(t), quote?.price))?.let { Hint(it) }
+            MyNews.before(e, listOf(t))?.lines?.firstOrNull()?.let { Hint("📰 " + it.removePrefix("${MyNews.MINE} "), MaterialTheme.colorScheme.onSurfaceVariant) }
+            Chance.moveLine(Chance.find(state.cycle.moves, t.pair, e.currency), Chance.stopDistance(listOf(t), price))?.let { Hint(it) }
         }
         for (f in t.fills) Hint("✂ ${num(f.lots)} лота на ${px(f.price, t.pair)}" + (f.money?.let { " · ${signed(it)} ${t.currency}" } ?: "") +
             " · ${MyTrades.REASONS[f.reason] ?: f.reason}" + (if (f.auto) " · автоматично" else "") + " · ${MarketTime.label(f.time, state.now)}", Buy.takeIf { (f.money ?: 0.0) >= 0 } ?: Sell)
         // Как се следи.
         when {
-            t.held -> Hint("⏸ Върната отворена: не я затварям сама, докато не смениш стопа или целите (или „Следвай стратегията“). Напомнянията остават.", Warn)
-            auto -> Hint(if (t.follow) "🧭 Следвам стратегията — местя стопа и затварям като нея. Докосни стоп или цел, за да ги копираш за брокера."
-                else "🧭 Моите нива — затварям при стопа или целта. Докосни стоп или цел, за да ги копираш за брокера.", Info)
+            t.held -> {}
+            auto -> Hint(if (t.follow) "🧭 Следвам стратегията — местя стопа и затварям като нея и ти казвам какво да направиш при брокера."
+                else "🧭 Моите нива — затварям в дневника при стопа или целта.", Info)
             else -> Hint("Автоматичното затваряне е изключено (Настройки → Известия) — напомням, а затваряш с „Затвори“.", Muted)
         }
-        if (!auto) {
-            if ("sl" in t.alerts) Hint("⚠ Цената стигна стопа — ако брокерът я затвори, натисни „Затвори“.", Sell)
-            else if ("tp2" in t.alerts) Hint("✓ Цената стигна цел 2.", Buy)
+        if (!auto && "sl" !in t.alerts) {
+            if ("tp2" in t.alerts) Hint("✓ Цената стигна цел 2.", Buy)
             else if ("tp1" in t.alerts) Hint("✓ Цената стигна цел 1 — стратегията обикновено мести стопа на входа.", Buy)
         }
-        val following = auto && t.follow
         when {
             t.noSignal -> {}
             signal == null -> Hint(if (auto) "Стратегията вече не е в списъка — следя твоите стоп и цели." else "Сигналът вече не е в списъка — стопа и целите следиш сам.", Muted)
-            signal.status == "closed" || signal.status == "cancelled" -> Hint("Стратегията излезе: ${Speech.reason(signal.reason)}" + (signal.r?.let { " · моделът ${signed(it)}R" } ?: "") +
-                ". Помисли дали да затвориш и ти.", Warn)
-            signal.status == "open" && following -> Hint("Стратегията още е в сделката.", Muted)
-            signal.status == "open" && signal.stop != null && t.stop.let { it != null && abs(signal.stop!! - it) > 1e-9 } ->
+            signal.status == "closed" || signal.status == "cancelled" -> Hint("Стратегията излезе: ${Speech.reason(signal.reason)}" + (signal.r?.let { " · моделът ${signed(it)}R" } ?: "") + ".", Warn)
+            signal.status == "open" && !(auto && t.follow) && signal.stop != null && t.stop.let { it != null && abs(signal.stop!! - it) > 1e-9 } ->
                 Hint("Стратегията държи стопа на ${px(signal.stop, t.pair)} (твоят е ${px(t.stop, t.pair)}).", Info)
             signal.status == "open" -> Hint("Стратегията още е в сделката.", Muted)
-            else -> Hint("Сигналът на стратегията още чака изпълнение" + (if (following) " — дотогава следя твоите стоп и цели." else "."), Muted)
+            else -> Hint("Сигналът на стратегията още чака изпълнение" + (if (auto && t.follow) " — дотогава следя нивата на поръчката." else "."), Muted)
         }
         if (t.note.isNotBlank()) Hint("📝 ${t.note}")
         // Последното известие за тази сделка (💼) — докосване го прочита.
@@ -673,18 +794,7 @@ fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
             Text("🔔 ${MarketTime.label(a.time, state.now)} · $what — ${a.body.lineSequence().first()}", fontSize = 12.sp, lineHeight = 16.sp, color = Info,
                 maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp).clickable { vm.speak(a.speech.ifBlank { a.title + ". " + a.body }) })
         }
-        FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { closing = !closing; editing = false }) { Text("Затвори") }
-            OutlinedButton(onClick = { editing = !editing; closing = false }) { Text("Стоп и цели") }
-            if (signal != null) OutlinedButton(onClick = { vm.chartFor(t) }) { Text("📈") }
-        }
-        if (closing) CloseTradeForm(t, state, vm) { closing = false }
-        if (editing) EditTradeForm(t, signal, vm, onDelete = { editing = false; deleting = true }) { editing = false }
     }
-    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Да изтрия ли сделката?") },
-        text = { Text("Изтриването не я записва в историята. Ако сделката е приключила, по-добре „Затвори“.") },
-        confirmButton = { TextButton(onClick = { vm.deleteTrade(t.id); deleting = false }) { Text("Изтрий", color = Sell) } },
-        dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отказ") } })
 }
 
 /** Поправка на изхода (цената или причината при брокера са други). */
@@ -764,18 +874,3 @@ fun MyTradesHistory(state: UiState, vm: MainViewModel) {
     }
 }
 
-/** Знак на сигнала, по който вече има моя сделка. */
-@Composable
-fun EnteredMark(s: Signal, state: UiState) {
-    val mine = state.trades.open.filter { it.signalId == s.id }
-    if (mine.isEmpty()) return
-    val t = mine.first()
-    val where = when {
-        mine.all { it.paper } -> " на хартия"
-        mine.size > 1 -> " в ${mine.size} сметки"
-        t.accountName.isNotBlank() -> " в ${t.accountName}"
-        else -> ""
-    }
-    Text("✅ Влязъл си$where: ${if (t.dir > 0) "покупка" else "продажба"} " + (if (mine.size > 1) "общо ${num(mine.sumOf { it.lots })}" else num(t.lots)) + " лота на ${px(t.entry, t.pair)}",
-        color = Info, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
-}

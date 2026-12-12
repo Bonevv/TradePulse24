@@ -58,8 +58,21 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
     val voiceStatus by vm.voice.status.collectAsState()
     fun set(change: (Settings) -> Settings) = vm.updateSettings(change)
     var pageName by rememberSaveable { mutableStateOf<String?>(null) }
-    val page = pageName?.let { SettingsPage.valueOf(it) }
+    // „📊 Следиш N стратегии“ в „Сигнали“ отваря страницата направо.
+    androidx.compose.runtime.LaunchedEffect(state.settingsPage) { state.settingsPage?.let { pageName = it; vm.pageShown() } }
+    val page = pageName?.let { n -> SettingsPage.entries.firstOrNull { it.name == n } }
     if (page != null) androidx.activity.compose.BackHandler { pageName = null }
+    // „Стратегии“ е решетка със собствено превъртане — не може в общата колона.
+    if (page == SettingsPage.STRATEGIES) {
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
+                PageHeader(page) { pageName = null }
+                Hint("Кои стратегии следиш — само от тях идват сигнали. Най-лесно: „★ Препоръчаните“.")
+            }
+            StrategiesScreen(state, vm)
+        }
+        return
+    }
     val scroll = androidx.compose.runtime.key(pageName) { rememberScrollState() }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(12.dp)) {
         Column(Modifier.widthIn(max = 760.dp).align(Alignment.CenterHorizontally)) {
@@ -70,6 +83,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
             }
             PageHeader(page) { pageName = null }
             when (page) {
+                SettingsPage.STRATEGIES -> {}
                 SettingsPage.KEYS -> KeysSection(state, vm)
                 SettingsPage.PRICES -> {
                     Panel { PriceSourcesSection(state, vm) }
@@ -139,7 +153,9 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                     Panel {
                         Toggle("Известия за сигнали", s.notifySignals) { v -> set { it.copy(notifySignals = v) } }
                         Toggle("Известия за новини (напомняния и резултати)", s.notifyEvents) { v -> set { it.copy(notifyEvents = v) } }
-                        Toggle("Затваряй сделките от „Влязох“ сами в дневника (при стоп, цел или изход на стратегията)", s.autoClose) { v -> vm.autoClose(v) }
+                        Hint("За твоите сделки и поръчки известието казва точно какво да направиш при брокера: стоп и цел, премести стопа, затвори част, " +
+                            "изтрий поръчката, какво преди новина. Докосни го — отваря „Сигнали“ → „Моите“ с бутона за стъпката.", Muted)
+                        Toggle("Затваряй моите сделки сами в дневника (при стоп, цел или изход на стратегията)", s.autoClose) { v -> vm.autoClose(v) }
                         Hint(if (s.autoClose) "Затварям ги по цените, които виждам, и пиша „🤖“ в историята — там можеш да поправиш изхода или да я върнеш отворена. При брокера стопа и целта слагаш ти."
                             else "Изключено: само напомням, а затваряш ти с „Затвори“.", Muted)
                         Text("Напомняне преди новина", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
