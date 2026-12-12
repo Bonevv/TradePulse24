@@ -70,7 +70,10 @@ class AppFiles(val root: File) {
     val accounts = File(root, "accounts.json")
     /** Проверката „от теста насам“ (Forward). */
     val forward = File(root, "forward.json")
+    /** Проверката назад (Backward) и старата часова история за нея — отделно от текущите цени. */
+    val backward = File(root, "backward.json")
     val store = PriceStore(root)
+    val past = PriceStore(File(root, "past"), seed = { null })
 
     init { root.mkdirs() }
 
@@ -90,6 +93,8 @@ class AppFiles(val root: File) {
     fun saveAccounts(book: AccountBook) = Prop.save(accounts, book)
     fun forward(): ForwardBook = Forward.load(forward)
     fun saveForward(book: ForwardBook) = Forward.save(forward, book)
+    fun backward(): BackBook = Backward.load(backward)
+    fun saveBackward(book: BackBook) = Backward.save(backward, book)
 }
 
 /**
@@ -120,9 +125,13 @@ class Cycle(
         val errors = ArrayList<String>()
         val out = ArrayList<Announcement>()
         val quiet = settings.quiet(now)
-        // Проверката „от теста насам“ (Forward) мени шанса и препоръката — сигналите, известията и „следвам препоръчаните“ са по нея.
+        // Проверките „от теста насам“ (Forward) и назад (Backward), разходите при брокера и часовете ми менят шанса и препоръката —
+        // сигналите, известията и „следвам препоръчаните“ са по тях.
         var forward = Forward.forCatalog(files.forward(), base)
-        val catalog = base.withForward(forward)
+        var back = Backward.forCatalog(files.backward(), base)
+        val quotes0 = files.store.state().quotes
+        fun enrich(): Catalog = base.forPhone(forward, back, settings) { quotes0[it]?.price }
+        val catalog = enrich()
         val selection = settings.selection(catalog)
         val items = catalog.items(selection)
         // Цените — и за инструментите на отворените ми сделки (стратегията може вече да не е избрана, а сделката се следи),
@@ -142,6 +151,16 @@ class Cycle(
             if (state.announced.containsKey(a.key)) return
             state = state.copy(announced = state.announced + (a.key to now))
             out.add(a.copy(speak = a.speak && !quiet))
+        }
+
+        /** Препоръката следва проверките: известие, когато се промени (първия път само се запомня). */
+        fun recommendationChanged() {
+            val style = settings.tradeStyle
+            val fresh = enrich()
+            val now2 = fresh.recommended(style)
+            val before = forward.announced[style]
+            if (before != null) Forward.change(before, now2, fresh, settings.selected == null, now)?.let { announce(it) }
+            forward = forward.copy(announced = forward.announced + (style to now2))
         }
 
         // Общото напомняне преди новината казва и как тя засяга моите сделки (и правилото на prop фирмата): то ще дойде (още не е
@@ -215,15 +234,56 @@ class Cycle(
             forward = forward.copy(queue = forward.queue.drop(take))
             if (forward.queue.isEmpty()) {
                 forward = forward.copy(doneAt = now)
-                // Препоръката следва проверката: известие, когато се промени (първия път само се запомня).
-                val style = settings.tradeStyle
-                val fresh = base.withForward(forward)
-                val now2 = fresh.recommended(style)
-                val before = forward.announced[style]
-                if (before != null) Forward.change(before, now2, fresh, settings.selected == null, now)?.let { announce(it) }
-                forward = forward.copy(announced = forward.announced + (style to now2))
+                recommendationChanged()
+                // Следените заедно: ясно под очакваното по теста — едно известие (за този край на теста).
+                Forward.setCheck(enrich(), selection)?.takeIf { it.alarm }?.let { announce(Forward.setAlarm(it, forward.since, now)) }
             }
             files.saveForward(forward)
+        }
+
+        // 2г. Проверка назад (Backward): по-стара часова история (по Backward.REQUESTS заявки на цикъл) и стратегиите върху нея
+        // (по Backward.CHUNK на цикъл); с бутона „Провери сега“ — повече. Само с източник на цени с ключ.
+        val backPool = Backward.pool(catalog, selection)
+        if (backPool.isNotEmpty() && priceSources.isNotEmpty()) {
+            try {
+                var left = if (forwardNow) Backward.REQUESTS_NOW else Backward.REQUESTS
+                val live = files.store.state()
+                val blocked = live.blocked.filterValues { it.until > now }.toMutableMap()
+                val sourceKeys = priceSources.associateWithTo(LinkedHashMap()) { keys.get(it) }
+                for (pair in backPool.keys.sortedByDescending { backPool[it]?.size ?: 0 }) {
+                    if (left <= 0) break
+                    val until = Backward.until(catalog, pair) ?: continue
+                    val start = back.pairs[pair] ?: PastPair(until = until)
+                    if (start.done) continue
+                    val (next, used) = Backward.download(pair, start, files.past, http, sourceKeys, blocked, now, left, settings.oandaLive, sleep)
+                    left -= used
+                    back = back.copy(pairs = back.pairs + (pair to next))
+                    files.saveBackward(back)
+                    if (used == 0 && !next.done) break // всички източници са на лимит или отказват — следващия цикъл
+                }
+                if (blocked != live.blocked.filterValues { it.until > now }) files.store.saveState(files.store.state().copy(blocked = blocked))
+                val todo = Backward.todo(back, backPool)
+                if (todo.isNotEmpty()) {
+                    for ((pair, list) in todo.take(if (forwardNow) Backward.CHUNK_NOW else Backward.CHUNK).groupBy { it.substringAfter('|') }) {
+                        val until = back.pairs[pair]?.until ?: continue
+                        try {
+                            back = Backward.merge(back, engine.use { it.backward(now, files.past, list.associate { k -> k.substringBefore('|') to listOf(pair) }, until) }, catalog)
+                        } catch (e: Throwable) {
+                            back = back.copy(errors = (back.errors + "${Instruments.get(pair)?.name ?: pair}: ${e.message ?: e.javaClass.simpleName}").distinct().take(5))
+                        }
+                        // Без резултат (грешка или твърде малко свещи) — празно, за да не се пуска всеки цикъл отново.
+                        for (k in list) if (k !in back.combos) back = back.copy(combos = back.combos + (k to BackStats(version = catalog.entry(k.substringBefore('|'))?.version ?: 1)))
+                    }
+                    if (Backward.complete(back, backPool)) {
+                        back = back.copy(doneAt = now)
+                        recommendationChanged()
+                        files.saveForward(forward)
+                    }
+                    files.saveBackward(back)
+                }
+            } catch (e: Throwable) {
+                errors.add("Проверка назад: " + (e.message ?: e.javaClass.simpleName))
+            }
         }
 
         val quotesNow = files.store.state().quotes

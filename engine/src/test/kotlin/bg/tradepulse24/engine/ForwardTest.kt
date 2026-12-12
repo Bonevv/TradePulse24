@@ -109,8 +109,12 @@ class ForwardTest {
         val before = base.recommended()
         assertEquals(listOf("g1|GBPUSD", "e1|EURUSD"), before)
         fun trades(n: Int, r: Double) = (1..n).map { FwdTrade(2000L + it * 3600, 2000L + it * 3600 + 1800, 1, r + 0.05, r) }
-        val c = base.withForward(ForwardBook(since = 1000, combos = mapOf("p1|USDJPY" to FwdCombo(trades(30, 0.4), 9_999_999),
-            "g1|GBPUSD" to FwdCombo(trades(25, -0.8), 9_999_999)), doneAt = 9_999_999))
+        val fwd = ForwardBook(since = 1000, combos = mapOf("p1|USDJPY" to FwdCombo(trades(30, 0.4), 9_999_999),
+            "g1|GBPUSD" to FwdCombo(trades(25, -0.8), 9_999_999)), doneAt = 9_999_999)
+        // Предварителната: 30 сделки след теста на плюс, но шансът ѝ вече е само по тях (без теста) — още под 65%, не влиза.
+        assertEquals(listOf("e1|EURUSD"), base.withForward(fwd).recommended())
+        // С проверката назад (200 сделки средно +0,3R) — потвърдена и с висок шанс.
+        val c = base.withForward(fwd).withBackward(BackBook(since = 1000, combos = mapOf("p1|USDJPY" to BackStats(200, 70.0, 60.0, 120, 100, 900))))
         val after = c.recommended()
         assertEquals(listOf("p1|USDJPY", "e1|EURUSD"), after)
         val a = Forward.change(before, after, c, true, 5000)!!
@@ -120,7 +124,7 @@ class ForwardTest {
         assertTrue(a.notify && !a.speak)
         val lines = a.body.lines()
         assertEquals(3, lines.size)
-        assertTrue(lines[0], lines[0].startsWith("➕ p1 (") && lines[0].endsWith(" · H1) — потвърди се: 30 сделки след теста, средно +0,4R"))
+        assertTrue(lines[0], lines[0].startsWith("➕ p1 (") && lines[0].endsWith(" · H1) — потвърди се: 230 сделки извън теста (назад 200, след теста 30), средно +0,31R"))
         assertTrue(lines[1], lines[1].startsWith("➖ g1 (") && lines[1].endsWith(" — по-слаба след теста: 25 сделки след теста, средно −0,8R"))
         assertEquals("Следиш препоръчаните — сигналите идват по новия списък.", lines[2])
         // Другите причини: изместена от по-доходна, шансът падна, вече я няма; свой избор — съвет как да го смениш.

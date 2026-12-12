@@ -24,8 +24,11 @@ object Bars {
     /** Колко свещи пазим на телефона: достатъчно за индикаторите и текущите сделки. */
     val KEEP = mapOf(M15 to 6000, H1 to 4000, D1 to 1500)
 
-    /** Слива нови свещи със старите. Дневните се изравняват към полунощ на търговския ден (както в сайта). */
-    fun merge(old: List<Bar>, fresh: List<Bar>, tf: String, digits: Int): List<Bar> {
+    /**
+     * Слива нови свещи със старите. Дневните се изравняват към полунощ на търговския ден (както в сайта).
+     * keep — колко последни свещи да останат (по подразбиране KEEP; за старата история от проверката назад — всички).
+     */
+    fun merge(old: List<Bar>, fresh: List<Bar>, tf: String, digits: Int, keep: Int = KEEP[tf] ?: Int.MAX_VALUE): List<Bar> {
         val map = java.util.TreeMap<Long, Bar>()
         for (b in old) map[b.time] = b
         val scale = digits + 1
@@ -35,7 +38,6 @@ object Bars {
             map[t] = doubleArrayOf(t.toDouble(), round(b[1], scale), round(b[2], scale), round(b[3], scale), round(b[4], scale))
         }
         val out = map.values.toList()
-        val keep = KEEP[tf] ?: out.size
         return if (out.size > keep) out.subList(out.size - keep, out.size).toList() else out
     }
 

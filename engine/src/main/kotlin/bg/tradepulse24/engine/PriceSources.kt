@@ -42,6 +42,16 @@ class Tiingo(private val http: Http, private val key: String) {
         return parse(response.body, now)
     }
 
+    /** Часови свещи за дните from..to (за проверката назад). Историята им по часове може да е само от няколко години. */
+    fun hours(instrument: Instrument, from: Long, to: Long, now: Long): Fetched {
+        val day = DateTimeFormatter.ISO_LOCAL_DATE
+        val url = "https://api.tiingo.com/tiingo/fx/${instrument.tiingoTicker}/prices?startDate=" +
+            LocalDate.ofEpochDay(Math.floorDiv(from, 86400L)).format(day) + "&endDate=" + LocalDate.ofEpochDay(Math.floorDiv(to, 86400L)).format(day) + "&resampleFreq=1hour"
+        val response = http.get(url, mapOf("Authorization" to "Token $key", "Content-Type" to "application/json"))
+        checkHttp("Tiingo", response)
+        return parse(response.body, now)
+    }
+
     companion object {
         fun parse(body: String, now: Long): Fetched {
             val root = runCatching { Json.parseToJsonElement(body) }.getOrNull() ?: throw RuntimeException("Непонятен отговор от Tiingo")
@@ -168,6 +178,14 @@ class Oanda(private val http: Http, private val key: String, private val live: B
         throw RuntimeException("OANDA: няма име за ${instrument.name}")
     }
 
+    /** До 5000 часови свещи, завършващи преди to (за проверката назад). Само валути и метали. */
+    fun hours(instrument: Instrument, to: Long, now: Long): Fetched {
+        val url = "$host/v3/instruments/${symbol(instrument)}/candles?granularity=H1&price=M&to=" + enc(Instant.ofEpochSecond(to).toString()) + "&count=5000"
+        val response = http.get(url, mapOf("Authorization" to "Bearer ${key.trim()}", "Accept-Datetime-Format" to "RFC3339"))
+        checkHttp("OANDA", response)
+        return parse(response.body, now)
+    }
+
     companion object {
         /** Името на CFD, което OANDA прие (докато приложението работи). */
         private val working = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -208,6 +226,17 @@ class Polygon(private val http: Http, private val key: String) {
         val day = DateTimeFormatter.ISO_LOCAL_DATE
         val url = "https://api.polygon.io/v2/aggs/ticker/C:${instrument.key}/range/15/minute/" +
             LocalDate.ofEpochDay(Math.floorDiv(from, 86400L)).format(day) + "/" + LocalDate.ofEpochDay(Math.floorDiv(now, 86400L)).format(day) +
+            "?adjusted=true&sort=asc&limit=50000"
+        val response = http.get(url, mapOf("Authorization" to "Bearer ${key.trim()}"))
+        checkHttp("Polygon", response)
+        return parse(response.body, now)
+    }
+
+    /** Часови свещи за дните from..to (за проверката назад). */
+    fun hours(instrument: Instrument, from: Long, to: Long, now: Long): Fetched {
+        val day = DateTimeFormatter.ISO_LOCAL_DATE
+        val url = "https://api.polygon.io/v2/aggs/ticker/C:${instrument.key}/range/1/hour/" +
+            LocalDate.ofEpochDay(Math.floorDiv(from, 86400L)).format(day) + "/" + LocalDate.ofEpochDay(Math.floorDiv(to, 86400L)).format(day) +
             "?adjusted=true&sort=asc&limit=50000"
         val response = http.get(url, mapOf("Authorization" to "Bearer ${key.trim()}"))
         checkHttp("Polygon", response)

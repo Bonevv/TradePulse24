@@ -27,6 +27,8 @@ import bg.tradepulse24.engine.Announcement
 import bg.tradepulse24.engine.AppFiles
 import bg.tradepulse24.engine.Catalog
 import bg.tradepulse24.engine.Cycle
+import bg.tradepulse24.engine.BackBook
+import bg.tradepulse24.engine.Backward
 import bg.tradepulse24.engine.CycleReport
 import bg.tradepulse24.engine.Forward
 import bg.tradepulse24.engine.ForwardBook
@@ -42,21 +44,29 @@ class TradePulseApp : Application() {
     val secrets by lazy { Secrets(this) }
     /** Каталогът от теста в приложението — зарежда се веднъж. */
     private val baseCatalog by lazy { Catalog.load() }
-    private class ForwardView(val stamp: String, val book: ForwardBook, val catalog: Catalog)
-    @Volatile private var forwardView: ForwardView? = null
+    private class CheckView(val stamp: String, val book: ForwardBook, val back: BackBook, val catalog: Catalog)
+    @Volatile private var checkView: CheckView? = null
 
-    /** Проверката „от теста насам“ от телефона (forward.json) и каталогът с нея — четат се наново само когато файлът се смени. */
-    private fun forwardView(): ForwardView {
-        val f = files.forward
-        val stamp = "${f.lastModified()}:${f.length()}"
-        forwardView?.let { if (it.stamp == stamp) return it }
+    /**
+     * Проверките от телефона — „от теста насам“ (forward.json) и назад (backward.json) — и моите разходи при брокера и часове (settings.json):
+     * каталогът с тях се смята наново само когато някой от файловете се смени (или след промяна в Настройки — invalidate).
+     */
+    private fun checkView(): CheckView {
+        val stamp = listOf(files.forward, files.backward, files.settings).joinToString(";") { "${it.lastModified()}:${it.length()}" }
+        checkView?.let { if (it.stamp == stamp) return it }
         val book = Forward.forCatalog(files.forward(), baseCatalog)
-        return ForwardView(stamp, book, baseCatalog.withForward(book)).also { forwardView = it }
+        val back = Backward.forCatalog(files.backward(), baseCatalog)
+        val quotes = files.store.state().quotes
+        return CheckView(stamp, book, back, baseCatalog.forPhone(book, back, files.settings()) { quotes[it]?.price }).also { checkView = it }
     }
 
-    /** Каталогът с проверката „от теста насам“: шансът, препоръчаните и екранът „Стратегии“ са по нея. */
-    val catalog: Catalog get() = forwardView().catalog
-    val forwardBook: ForwardBook get() = forwardView().book
+    /** След промяна в Настройки — каталогът се смята наново (времето на файла може да не се е сменило в същата секунда). */
+    fun invalidate() { checkView = null }
+
+    /** Каталогът с проверките и моите разходи и часове: шансът, препоръчаните и екранът „Стратегии“ са по него. */
+    val catalog: Catalog get() = checkView().catalog
+    val forwardBook: ForwardBook get() = checkView().book
+    val backBook: BackBook get() = checkView().back
     val engine = SharedEngine()
     val voice by lazy { Voice(this) }
     val http = UrlHttp()

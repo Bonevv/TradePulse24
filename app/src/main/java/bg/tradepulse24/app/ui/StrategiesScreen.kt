@@ -45,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
+import bg.tradepulse24.app.Secrets
+import bg.tradepulse24.engine.Backward
 import bg.tradepulse24.engine.Catalog
 import bg.tradepulse24.engine.CatalogEntry
 import bg.tradepulse24.engine.Forward
@@ -52,6 +54,7 @@ import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.Odds
 import bg.tradepulse24.engine.PairEval
+import bg.tradepulse24.engine.TradeHours
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 import kotlin.math.floor
@@ -92,14 +95,6 @@ private fun forwardColor(s: Forward.State): Color = when (s) {
     Forward.State.WEAKER -> Sell
     Forward.State.UNCONFIRMED -> Warn
     else -> Muted
-}
-
-/** Етикетът на картата от проверката „от теста насам“ (за предварителните — и докъде е стигнала). */
-private fun forwardPill(s: Forward.State, n: Int, provisional: Boolean): Pair<String, Color>? = when (s) {
-    Forward.State.CONFIRMED -> "✓ потвърдена след теста" to Buy
-    Forward.State.WEAKER -> "⚠ по-слаба след теста" to Sell
-    Forward.State.UNCONFIRMED -> if (provisional) "не се потвърди" to Warn else null
-    Forward.State.PENDING, Forward.State.NONE -> if (provisional) "проверява се $n/${Forward.CONFIRM}" to Info else null
 }
 
 @Composable
@@ -146,53 +141,58 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
     }
 }
 
-private class Group(val title: String, val keys: List<String>, val mine: Boolean = false)
-
 /**
  * „6 комбинации · 4 инструмента · ≈ 87 сделки/мес.“; ако от поне 4 над половината са на един инструмент — и колко („12 на XAU/USD“).
- * Сделките на месец са по теста (сбор за групата; някои съвпадат и се сливат в един план).
+ * Сделките на месец са тези, които мога да хвана (в часовете ми, ако са зададени); някои съвпадат и се сливат в един план.
  */
 private fun spread(keys: Collection<String>, catalog: Catalog): String {
     val byPair = keys.groupingBy { it.substringAfter('|') }.eachCount()
     var base = "${keys.size} ${if (keys.size == 1) "комбинация" else "комбинации"} · ${byPair.size} ${if (byPair.size == 1) "инструмент" else "инструмента"}"
-    val perMonth = keys.mapNotNull { catalog.perMonth(it) }
-    if (perMonth.isNotEmpty()) base += " · " + perMonthText(perMonth.sum()).replace(' ', '\u00A0') + "/мес."
+    val perMonth = keys.mapNotNull { catalog.perMonthMine(it) }
+    if (perMonth.isNotEmpty()) base += " · " + perMonthText(perMonth.sum()).replace(' ', ' ') + "/мес."
     val top = byPair.maxByOrNull { it.value } ?: return base
-    return if (keys.size >= 4 && byPair.size > 1 && top.value * 2 > keys.size) "$base · ${top.value}\u00A0на\u00A0${pairNoBreak(top.key)}" else base
+    return if (keys.size >= 4 && byPair.size > 1 && top.value * 2 > keys.size) "$base · ${top.value} на ${pairNoBreak(top.key)}" else base
 }
 
 /** Защо силна комбинация (поне Odds.GOOD) не е в препоръката — същите правила като Catalog.recommended. */
 private fun whyNot(key: String, entry: CatalogEntry, edge: Double, ranked: Boolean, recommended: List<String>, catalog: Catalog): String? {
     if (edge < Odds.GOOD || key in recommended) return null
     if (!ranked) return "Еднакви сделки с друга комбинация — в сравнението се брои веднъж."
-    val state = catalog.forwardState(key)
-    if (state == Forward.State.WEAKER) return "Не е в препоръката: след теста печели ясно по-малко от очакваното."
-    if (entry.provisional && state == Forward.State.UNCONFIRMED)
-        return "Не е в препоръката: предварителна, която не се потвърди — ${Forward.line(catalog.forwardOf(key))}."
-    if (entry.provisional && state != Forward.State.CONFIRMED)
-        return "Не е в препоръката: предварителна — влиза, когато след теста има поне ${Forward.CONFIRM} сделки и общо е на плюс (засега ${catalog.forwardOf(key)?.n ?: 0})."
+    if (catalog.forwardState(key) == Forward.State.WEAKER) return "Не е в препоръката: след теста печели ясно по-малко от очакваното."
+    if (entry.provisional && !catalog.confirmed(key)) {
+        val o = catalog.outside(key)
+        return if ((o?.n ?: 0) >= Forward.CONFIRM) "Не е в препоръката: предварителна, която не се потвърди — ${catalog.outsideLine(key)}."
+        else "Не е в препоръката: предварителна — влиза, когато извън теста (назад и след него) има поне ${Forward.CONFIRM} сделки и общо е на плюс (засега ${o?.n ?: 0})."
+    }
+    catalog.share(key)?.let { if (it < TradeHours.MIN_SHARE) return "Не е в препоръката: в часовете ти (${catalog.tradeHours.label}) идват само ${(it * 100).toInt()}% от сигналите ѝ." }
     val pair = key.substringAfter('|')
     val swing = entry.style == "swing"
     if (recommended.count { it.substringAfter('|') == pair && (catalog.entry(it.substringBefore('|'))?.style == "swing") == swing } >= Odds.PER_PAIR)
-        return "Не е в препоръката: вече има ${Odds.PER_PAIR} ${if (swing) "суинг" else "дневни"} на\u00A0${pairNoBreak(pair)}, които носят повече на месец."
+        return "Не е в препоръката: вече има ${Odds.PER_PAIR} ${if (swing) "суинг" else "дневни"} на ${pairNoBreak(pair)}, които носят повече на месец."
     if (recommended.size >= Odds.MAX) return "Не е в препоръката: вече има ${Odds.MAX}, които носят повече на месец."
     return null
 }
 
+/** Топ 15 и всички одобрени — само за сведение: в тях има предварителни и слаби, затова не се избират с едно докосване. */
+private fun groupsInfo(catalog: Catalog, ranked: List<String>, top: List<String>): String {
+    fun provisional(keys: List<String>) = keys.count { catalog.entry(it.substringBefore('|'))?.provisional == true }
+    val weak = ranked.count { (catalog.chance(it)?.edge ?: 0.0) < 0.5 }
+    val parts = ArrayList<String>()
+    if (ranked.size > top.size) parts += "Топ ${top.size} — средно ${catalog.meanEdge(top)?.let(::chancePct) ?: "—"}" +
+        provisional(top).takeIf { it > 0 }?.let { ", от тях $it предварителни" }.orEmpty()
+    parts += "всички одобрени (${ranked.size}) — средно ${catalog.meanEdge(ranked)?.let(::chancePct) ?: "—"}" + weak.takeIf { it > 0 }?.let { ", $it под 50%" }.orEmpty()
+    return "За сведение: " + parts.joinToString(" · ") + ". Не се избират наведнъж — отметни отделни карти отдолу, ако искаш."
+}
+
 /**
- * „Коя е по-вероятно да печели“: групите (Препоръчаните / Топ 15 / Всички одобрени / Твоят избор) със средната вероятност —
- * избират се с едно докосване; отдолу — препоръката по име. Статистика от минали данни, не прогноза.
+ * „Коя е по-вероятно да печели“: какво следиш (★ Препоръчаните или твоят избор), за сведение — Топ 15 и всички одобрени; отдолу — препоръката
+ * по име, моите разходи и часове и проверките извън теста. Статистика от минали данни, не прогноза.
  */
 @Composable
 private fun ComparePanel(state: UiState, vm: MainViewModel, catalog: Catalog, style: String, ranked: List<String>, recommended: List<String>) {
     val selection = state.selection
     val top = ranked.take(15)
-    val groups = buildList {
-        if (recommended.isNotEmpty()) add(Group("★ Препоръчаните", recommended))
-        if (ranked.size > top.size) add(Group("Топ ${top.size}", top))
-        add(Group("Всички одобрени", ranked))
-        if (selection.isNotEmpty() && none { it.keys.toSet() == selection }) add(Group("Твоят избор", selection.toList(), mine = true))
-    }
+    val recSet = recommended.toSet()
     val best = recommended.firstOrNull()?.let { key -> catalog.chance(key)?.let { key to it } }
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -205,34 +205,30 @@ private fun ComparePanel(state: UiState, vm: MainViewModel, catalog: Catalog, st
         val choose: @Composable () -> Unit = {
             Column {
                 Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Средна вероятност да е печеливша. Избери какво да следиш:", fontSize = 13.sp, color = Muted, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+                    Text("Какво следиш:", fontSize = 13.sp, color = Muted, lineHeight = 17.sp, modifier = Modifier.weight(1f))
                     if (selection.isNotEmpty()) TextButton(onClick = { vm.setSelection(emptySet()) }) { Text("Изчисти") }
                 }
-                for (g in groups) {
-                    val picked = g.mine || g.keys.toSet() == selection
-                    GroupRow(g.title, spread(g.keys, catalog), catalog.meanEdge(g.keys), picked, if (g.mine) null else ({ vm.setSelection(g.keys.toSet()) }))
-                }
-                if (selection.isEmpty()) Hint("Не следиш нищо — избери група или отметни карти отдолу.", Warn)
-                if (best != null) {
-                    // „Препоръчаните“ имат най-високия среден шанс от групите — тогава го казваме; иначе само правилата за избора им.
-                    val recMean = catalog.meanEdge(recommended) ?: 0.0
-                    val highest = groups.filter { !it.mine && it.keys != recommended }.mapNotNull { catalog.meanEdge(it.keys) }.all { recMean >= it - 0.005 }
-                    Text("👉 Най-разумно: ★ Препоръчаните — всяка поне ${chancePct(Odds.GOOD)}, първо тези, които носят най-много на месец, " +
-                        "до ${Odds.PER_PAIR} на инструмент в дневната и ${Odds.PER_PAIR} в суинг." +
-                        if (highest && groups.size > 1) " Повече комбинации дават повече сигнали, но по-нисък среден шанс." else "",
-                        color = Info, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp))
-                } else Hint("За този стил няма комбинация с поне ${chancePct(Odds.GOOD)} и чист тест — по подразбиране се следят най-вероятните 5.", Warn)
+                if (recommended.isNotEmpty()) GroupRow("★ Препоръчаните", spread(recommended, catalog), catalog.meanEdge(recommended), selection == recSet) { vm.setSelection(recSet) }
+                if (selection.isNotEmpty() && selection != recSet) GroupRow("Твоят избор", spread(selection, catalog), catalog.meanEdge(selection), true, null)
+                if (selection.isEmpty()) Hint("Не следиш нищо — избери ★ Препоръчаните или отметни карти отдолу.", Warn)
+                Hint(groupsInfo(catalog, ranked, top))
+                if (best != null) Text("👉 Най-разумно: ★ Препоръчаните — всяка поне ${chancePct(Odds.GOOD)}, първо тези, които носят най-много на месец, " +
+                    "до ${Odds.PER_PAIR} на инструмент в дневната и ${Odds.PER_PAIR} в суинг.", color = Info, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp))
+                else Hint("За този стил няма комбинация с поне ${chancePct(Odds.GOOD)} и чист тест — по подразбиране се следят най-вероятните 5.", Warn)
+                MineLine(state, catalog) { vm.openSettingsPage(SettingsPage.BROKER.name) }
+                state.setCheck?.let { SetLine(it) }
                 ForwardLine(state.forward, catalog, state.now, state.refreshing) { vm.checkForward() }
+                BackLine(state.back, (listOf(Secrets.TIINGO, Secrets.TWELVE) + Secrets.PRICE_EXTRA).any { state.keys[it] == true })
             }
         }
         val list: @Composable () -> Unit = {
             Column {
                 Text("★ Препоръката — първо тази, която носи най-много на месец:", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
                 recommended.forEachIndexed { i, key -> RecRow(i + 1, key, catalog) }
-                val perMonth = recommended.mapNotNull { catalog.perMonth(it) }.sum()
+                val perMonth = recommended.mapNotNull { catalog.perMonthMine(it) }.sum()
                 val monthly = recommended.mapNotNull { catalog.monthlyR(it) }.sum()
-                if (perMonth > 0) Hint("Общо ${perMonthText(perMonth)} на месец (някои съвпадат и стават един план) · очаквано ${monthR(monthly)} на месец, " +
-                    "ако влизаш във всеки сигнал — след поправката за късмета, не е обещание.")
+                if (perMonth > 0) Hint("Общо ${perMonthText(perMonth)} на месец${if (catalog.tradeHours.all) "" else " в часовете ти"} (някои съвпадат и стават един план) · " +
+                    "очаквано ${monthR(monthly)} на месец, ако влизаш във всеки сигнал — след поправката за късмета, не е обещание.")
                 val after = recommended.mapNotNull { catalog.chance(it)?.after }.maxOrNull() ?: 0.5
                 Hint("Дори при най-добрата от тях остава ${lossPct(after)} шанс след ${Odds.TRADES} сделки да си на минус — затова рискът на сделка е малък.")
             }
@@ -271,8 +267,7 @@ private fun GroupRow(title: String, sub: String, edge: Double?, picked: Boolean,
 private fun RecRow(n: Int, key: String, catalog: Catalog) {
     val entry = catalog.entry(key.substringBefore('|')) ?: return
     val c = catalog.chance(key) ?: return
-    val perMonth = catalog.perMonth(key)
-    val f = catalog.forwardOf(key)?.takeIf { it.n > 0 }
+    val perMonth = catalog.perMonthMine(key)
     Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("$n.", color = Muted, fontSize = 13.sp, modifier = Modifier.width(24.dp))
         Column(Modifier.weight(1f)) {
@@ -280,14 +275,39 @@ private fun RecRow(n: Int, key: String, catalog: Catalog) {
             // „USD/JPY · H1 · ≈ 24 сделки и +1,9R на месец“ — по това е подредена препоръката.
             Hint("${pairName(key.substringAfter('|'))} · ${entry.tf} · " +
                 (perMonth?.let { "${perMonthText(it)} и ${monthR(c.r * it)} на месец" } ?: "${chancePct(c.after)} за плюс след ${Odds.TRADES} сделки"))
-            if (f != null) Hint("🔭 ${Forward.line(f)}", forwardColor(catalog.forwardState(key)))
         }
         Spacer(Modifier.width(8.dp))
         Pill(chancePct(c.edge), chanceColor(c.edge))
     }
 }
 
-/** Редът за проверката „от теста насам“: докъде е стигнала, колко сделки има след теста, и бутонът „Провери сега“. */
+/** Моите разходи при брокера и часовете — какво влиза в шанса и в очаквания резултат; „Промени“ отваря настройката. */
+@Composable
+private fun MineLine(state: UiState, catalog: Catalog, open: () -> Unit) {
+    val costs = state.settings.broker.filterValues { it.set }
+    val higher = catalog.extraPips.keys.map(::pairName)
+    val text = "⚙ Разходи: " + when {
+        costs.isEmpty() -> "както в теста"
+        higher.isEmpty() -> "твоите (в рамките на теста)"
+        else -> "твоите — по-високи при ${higher.joinToString()}"
+    } + " · часове: ${state.settings.hours.label}"
+    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, fontSize = 13.sp, lineHeight = 17.sp, color = if (higher.isNotEmpty()) Warn else Muted, modifier = Modifier.weight(1f))
+        TextButton(onClick = open) { Text("Промени") }
+    }
+}
+
+/** Следените заедно след теста: общо срещу очакваното; тревога, ако са ясно под него. */
+@Composable
+private fun SetLine(c: Forward.SetCheck) {
+    val color = when { c.alarm -> Sell; c.actual >= c.expected -> Buy; else -> Muted }
+    Text("📊 " + c.line + (if (c.alarm) " — ясно под очакваното" else ""), color = color, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
+    if (c.alarm) Hint("Заедно са с ${num(-(c.z ?: 0.0), 1)} стандартни грешки под очакваното по теста — случайно е около веднъж на 100. Може пазарът да се е сменил: " +
+        "намали риска или следи по-малко, докато не се оправят.", Sell)
+    else if (c.n < Forward.ALARM_MIN) Hint("Още са малко (тревога — от ${Forward.ALARM_MIN} сделки нагоре). Очакваното е по теста, със същите по-високи разходи.")
+}
+
+/** Редът за проверката „от теста насам“: докъде е стигнала, колко сделки има след теста, и бутонът „Провери сега“ (и за проверката назад). */
 @Composable
 private fun ForwardLine(f: Forward.Status, catalog: Catalog, now: Long, busy: Boolean, check: () -> Unit) {
     val end = MarketTime.sofia(catalog.dataEnd).toLocalDate().format(DAY)
@@ -305,14 +325,54 @@ private fun ForwardLine(f: Forward.Status, catalog: Catalog, now: Long, busy: Bo
     f.errors.firstOrNull()?.let { Hint("Грешка при проверката: $it", Warn) }
 }
 
+private val YEAR = DateTimeFormatter.ofPattern("MM.yyyy")
+
+/** Редът за проверката назад: тегли ли още стара история, колко е сметнато и от кога е историята. */
+@Composable
+private fun BackLine(b: Backward.Status?, prices: Boolean) {
+    if (b == null || b.pairs == 0) return
+    fun month(t: Long) = MarketTime.sofia(t).toLocalDate().format(YEAR)
+    val range = if (b.from > 0 && b.until > 0) " (${month(b.from)} – ${month(b.until)})" else ""
+    val started = b.ready > 0 || b.from > 0
+    val text = when {
+        !prices && !started -> "⏪ Проверка назад, преди теста: нужен е ключ за цени (Tiingo, Twelve Data, OANDA или Polygon)."
+        !started -> "⏪ Проверка назад, преди теста: тръгва с обновяването на цените — тегли се на части."
+        b.complete -> "⏪ Назад, преди теста$range: готова — ${b.combos} ${if (b.combos == 1) "комбинация" else "комбинации"}" +
+            (if (b.empty > 0) " · за ${b.empty} ${if (b.empty == 1) "инструмент" else "инструмента"} източникът няма стара история" else "") + "."
+        b.ready < b.pairs -> "⏪ Назад, преди теста: тегля стара часова история — ${b.ready} от ${b.pairs} инструмента готови" +
+            (if (b.from > 0) "; засега всички стигат поне до ${month(b.from)}" else "") + "."
+        else -> "⏪ Назад, преди теста$range: смятам — ${b.done} от ${b.combos} комбинации."
+    }
+    Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, color = Info, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+        Why("Проверка назад", backWhy())
+    }
+    b.errors.firstOrNull()?.let { Hint("Грешка при проверката назад: $it", Warn) }
+}
+
 private fun forwardWhy(end: String) = listOf(
     "Тестът е по историята до $end. Всеки ден телефонът пуска одобрените стратегии (и избраните от теб) върху новите свещи след тази дата. " +
         "Тези сделки не са виждани при избора на правилата — чиста проверка, все едно си търгувал по сигналите.",
     "Всяка сделка след теста се добавя към шанса и тежи колкото една сделка от теста — затова в началото процентите се мърдат малко.",
-    "Предварителните (правилата им са добавени, след като историята вече е разгледана) влизат в препоръката само когато след теста имат поне ${Forward.CONFIRM} сделки и общо са на плюс.",
-    "Ако комбинация след поне ${Forward.ALARM_MIN} сделки печели ясно по-малко от очакваното (под 1% шанс това да е случайно), тя излиза от препоръката.",
+    "Предварителните (правилата им са добавени, след като историята вече е разгледана) влизат в препоръката само когато извън теста — назад и след него — " +
+        "имат поне ${Forward.CONFIRM} сделки и общо са на плюс; тогава шансът им е само по тези сделки.",
+    "Ако комбинация след поне ${Forward.ALARM_MIN} сделки печели ясно по-малко от очакваното (под 1% шанс това да е случайно), тя излиза от препоръката. " +
+        "Същото се гледа и за следените заедно — тогава идва известие.",
     "Когато препоръката се смени, идва известие. Ако следиш ★ Препоръчаните, сигналите идват по новия списък; ако си избрал сам — решаваш ти.",
-    "Сделките са по свещите в телефона: резултатът се гледа с по-високите разходи от теста (двоен спред, приплъзване, суап). Нужни са цени — ключ за Tiingo, Twelve Data или OANDA.",
+    "„Провери сега“ пуска и следващата част от проверката назад. Сделките са по свещите в телефона: резултатът се гледа с по-високите разходи от теста " +
+        "(двоен спред, приплъзване, суап). Нужни са цени — ключ за Tiingo, Twelve Data или OANDA.",
+).joinToString("\n\n")
+
+private fun backWhy() = listOf(
+    "Тестът е по часовата история от края на 2023 г. Телефонът тегли и по-стара часова история (от около 2015 г., колкото дава източникът ти) и пуска " +
+        "одобрените и избраните стратегии на 1 и 4 часа върху нея. Тези години не са виждани при избора на правилата — чиста проверка, и то на други пазари: " +
+        "златото дълго в спад и в диапазон, йената преди големия ѝ ход.",
+    "Сделките назад се добавят към шанса като тези след теста — всяка тежи колкото една от теста. Стратегия, която е печелила само в последните години, губи шанс.",
+    "Тегли се на части (по 2 заявки на 15 минути, с „Провери сега“ — повече), за да не пречи на текущите цени и лимитите на източника. Колко назад стига, " +
+        "зависи от източника и плана ти (за безплатните планове — неясно), затова се показва реалното начало. Когато един източник спре да дава по-стари свещи, " +
+        "се минава на следващия с ключ, по реда в Настройки → Цени и графики.",
+    "Без 15-минутни свещи: в часовата свещ стопът се проверява преди целта, затова часовите стратегии излизат малко по-слаби (средно с ~0,02R на сделка при проверка " +
+        "върху периода на теста), а тези на 4 часа — практически същите. Дневните не са тук: тестът им вече е с история от 2008 г.",
 ).joinToString("\n\n")
 
 /** Обяснението зад „?“ — с числата от каталога, без твърдения, които данните не показват. */
@@ -325,15 +385,15 @@ private fun explain(catalog: Catalog, top: List<String>): String {
         "„% да е печеливша“ — колко вероятно е истинският ѝ резултат да е над нулата. „% за плюс след ${Odds.TRADES} сделки“ — колко вероятно е сборът " +
             "от следващите ${Odds.TRADES} сделки да е на плюс. Второто е по-близо до 50%: и печелившата стратегия има губещи серии.",
         "„Одобрена“ значи, че е минала честния тест: печели повече от случайни входове със същия дял покупки (z ≥ 1,65), печели и в първия, и в последния " +
-            "(отделен) период и остава на плюс при двоен спред, приплъзване и суап. Одобрена не значи сигурна — процентът показва колко. " +
-            "Етикетът на картата (напр. „подходяща“) е от теста на самата комбинация, а процентът я сравнява с всички.",
-        "„Предварителна“ — правилата ѝ са добавени или преработени, след като историята вече е разгледана. Тестът ѝ не е напълно чист " +
-            "и процентът може да е завишен — затова влиза в препоръката само когато след теста има поне ${Forward.CONFIRM} сделки и общо е на плюс (проверката „от теста насам“).",
-        "Препоръката е подредена по очаквания резултат на месец: очакваният R на сделка (след поправката) по колко сделки дава на месец в теста. " +
-            "Така по-честите печеливши стратегии дават повече сигнали. Влизат само тези с поне ${chancePct(Odds.GOOD)}, до ${Odds.PER_PAIR} на инструмент " +
+            "(отделен) период и остава на плюс при двоен спред, приплъзване и суап. Одобрена не значи сигурна — процентът показва колко.",
+        "„Предварителна“ — правилата ѝ са добавени или преработени, след като историята вече е разгледана. Тестът ѝ не е напълно чист — затова влиза в препоръката " +
+            "само когато извън теста (назад и след него) има поне ${Forward.CONFIRM} сделки и общо е на плюс, и тогава шансът ѝ е само по тях.",
+        "Сделките извън теста — назад (по-стара история) и след края му — се добавят към шанса. Ако комбинация след теста печели ясно по-малко от очакваното, излиза от препоръката.",
+        "Препоръката е подредена по очаквания резултат на месец: очакваният R на сделка (след поправката) по колко сделки дава на месец" +
+            (if (catalog.tradeHours.all) "" else " в часовете ти") + ". Влизат само тези с поне ${chancePct(Odds.GOOD)}, до ${Odds.PER_PAIR} на инструмент " +
             "в дневната и ${Odds.PER_PAIR} в суинг търговията и до ${Odds.MAX} общо.",
-        "Проверката „от теста насам“: всеки ден телефонът пуска одобрените стратегии върху новите свещи след края на теста. Тези сделки се добавят " +
-            "към шанса; ако комбинация печели ясно по-малко от очакваното, излиза от препоръката.",
+        "Разходите при твоя брокер (Настройки → Моят брокер и часове): ако спредът и комисионата ти са над двойния спред от теста, разликата се маха от всяка сделка — " +
+            "шансът пада. По-ниските не го вдигат: тестът остава по-строгият.",
     )
     concentration(catalog, top)?.let { parts += it }
     parts += "Статистика от минали данни, не прогноза — пазарът се променя."
@@ -358,19 +418,25 @@ private fun example(catalog: Catalog, key: String, c: Odds.Chance): String {
     return "„${entry?.name ?: key}“ (${pairName(key.substringAfter('|'))} · ${entry?.tf ?: ""}): ${chancePct(c.edge)} да е печеливша и ${chancePct(c.after)} за плюс " +
         "след ${Odds.TRADES} сделки — тоест около ${lossPct(c.after)} шанс след ${Odds.TRADES} сделки пак да си на минус. " +
         "Очаквано на сделка след поправката: ${signed(c.r)}R (в теста със стрес: ${signed(e?.stressR)}R)." +
-        (catalog.perMonth(key)?.let { " Дава ${perMonthText(it)} на месец — очаквано ${monthR(c.r * it)} на месец." } ?: "")
+        (catalog.perMonthMine(key)?.let { " Дава ${perMonthText(it)} на месец — очаквано ${monthR(c.r * it)} на месец." } ?: "")
 }
 
+/**
+ * Картата: 3 реда — име, инструмент · графика · стил, шанс и колко носи на месец (или защо не е одобрена); етикетите само ако има нещо важно.
+ * Останалото (числата от теста, проверките извън него, разходите, часовете, правилата) — под „Подробно“.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StrategyCard(r: Row3, chance: Odds.Chance?, whyNot: String?, recommended: Boolean, selected: Boolean, approved: Boolean, catalog: Catalog, toggle: () -> Unit) {
     var open by rememberSaveable(r.key) { mutableStateOf(false) }
     val e = r.eval
-    // Проверката „от теста насам“ — за одобрените и за избраните (тях телефонът проверява).
+    // Проверките извън теста — за одобрените и за избраните (тях телефонът проверява).
     val checked = approved || selected
     val fwd = catalog.forwardOf(r.key)?.takeIf { checked && it.n > 0 }
+    val back = catalog.backOf(r.key)?.takeIf { checked && it.n > 0 }
     val fwdState = if (checked) catalog.forwardState(r.key) else Forward.State.NONE
-    val perMonth = catalog.perMonth(r.key)
+    val perMonth = catalog.perMonthMine(r.key)
+    val outside = if (checked) catalog.outside(r.key) else null
     Panel(Modifier.animateContentSize().clickable { open = !open }, border = if (selected) MaterialTheme.colorScheme.primary else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -379,41 +445,64 @@ private fun StrategyCard(r: Row3, chance: Odds.Chance?, whyNot: String?, recomme
             }
             Checkbox(checked = selected, onCheckedChange = { toggle() })
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (recommended) Pill("★ препоръчана", Buy)
-            Pill(e.label.ifEmpty { e.status }, statusColor(e.status))
-            if (r.entry.provisional) Pill("предварителна", Warn)
-            if (checked) forwardPill(fwdState, fwd?.n ?: 0, r.entry.provisional && approved)?.let { (t, c) -> Pill(t, c) }
+        if (chance != null) Text("🎯 ${chancePct(chance.edge)} да е печеливша" + (perMonth?.let { " · ${perMonthText(it)} и ${monthR(chance.r * it)} на месец" } ?: ""),
+            color = chanceColor(chance.edge), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp))
+        else Text("Не е одобрена: ${e.label.ifEmpty { e.status }}", color = statusColor(e.status), fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp))
+        val pills = buildList {
+            if (recommended) add("★ препоръчана" to Buy)
+            if (fwdState == Forward.State.WEAKER) add("⚠ по-слаба след теста" to Sell)
+            if (r.entry.provisional) add(when {
+                approved && catalog.confirmed(r.key) -> "✓ предварителна, потвърдена" to Buy
+                approved && (outside?.n ?: 0) >= Forward.CONFIRM -> "предварителна, не се потвърди" to Warn
+                approved -> "предварителна · ${outside?.n ?: 0}/${Forward.CONFIRM}" to Warn
+                else -> "предварителна" to Warn
+            })
         }
-        chance?.let { c ->
-            Text("🎯 ${chancePct(c.edge)} да е печеливша · ${chancePct(c.after)} за плюс след ${Odds.TRADES} сделки", color = chanceColor(c.edge),
-                fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
+        if (pills.isNotEmpty()) FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            pills.forEach { (t, c) -> Pill(t, c) }
         }
-        if (perMonth != null) Hint("📅 ${perMonthText(perMonth)} на месец" + (chance?.let { " · очаквано ${monthR(it.r * perMonth)} на месец" } ?: ""))
-        if (fwd != null) Text("🔭 ${Forward.line(fwd)}", color = forwardColor(fwdState), fontSize = 13.sp, lineHeight = 17.sp)
         whyNot?.let { Hint(it, if (r.entry.provisional || fwdState == Forward.State.WEAKER) Warn else Muted) }
-        FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Stat("Сделки", "${e.trades}")
-            Stat("Средно", "${signed(e.avgR)}R", if ((e.avgR ?: 0.0) > 0) Buy else Sell)
-            Stat("Над случ.", e.bench?.let { "${it.pct}%" } ?: "—", if ((e.bench?.z ?: 0.0) >= 1.65) Buy else Warn)
-            Stat("Със стрес", "${signed(e.stressR)}R", if ((e.stressR ?: -1.0) > 0) Buy else Sell)
-        }
+        Text(if (open) "Скрий ▴" else "Подробно ▾", color = Info, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         if (open) {
-            chance?.let {
-                Line("Очаквано на сделка", "${signed(it.r)}R", if (it.r > 0) Buy else Sell)
-                Hint("След поправката за късмета — по-малко от теста, защото част от резултата там е случайност." +
-                    if (it.forward > 0) " По теста: ${signed(it.testR)}R; с ${it.forward} ${if (it.forward == 1) "сделка" else "сделки"} след теста: ${signed(it.r)}R." else "")
+            FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Pill(e.label.ifEmpty { e.status }, statusColor(e.status))
+            }
+            chance?.let { c ->
+                Line("Шанс за плюс след ${Odds.TRADES} сделки", chancePct(c.after), chanceColor(c.after))
+                Line("Очаквано на сделка", "${signed(c.r)}R", if (c.r > 0) Buy else Sell)
+                Hint("След поправката за късмета — по-малко от теста, защото част от резултата там е случайност. По теста: ${signed(c.testR)}R." +
+                    (if (c.outside > 0) " С ${c.outside} ${if (c.outside == 1) "сделка" else "сделки"} извън теста${if (c.fresh) " (за предварителна — само по тях)" else ""}." else "") +
+                    (if (c.cost > 0.0005) " Разходите при брокера ти махат ${num(c.cost, 3)}R на сделка." else ""))
+            }
+            FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Stat("Сделки", "${e.trades}")
+                Stat("Средно", "${signed(e.avgR)}R", if ((e.avgR ?: 0.0) > 0) Buy else Sell)
+                Stat("Над случ.", e.bench?.let { "${it.pct}%" } ?: "—", if ((e.bench?.z ?: 0.0) >= 1.65) Buy else Warn)
+                Stat("Със стрес", "${signed(e.stressR)}R", if ((e.stressR ?: -1.0) > 0) Buy else Sell)
+            }
+            catalog.perMonth(r.key)?.let { pm ->
+                val share = catalog.share(r.key)
+                Line("Сигнали на месец", perMonthText(pm) + (share?.let { " · в часовете ти ${(it * 100).toInt()}%" } ?: ""))
+                catalog.inHours(r.key)?.let { (n, avg) ->
+                    if (n >= 30 && (avg ?: 0.0) <= 0 && (e.stressR ?: 0.0) > 0)
+                        Hint("В часовете ти (${catalog.tradeHours.label}) в теста е на минус: $n сделки, средно ${signed(avg)}R при стрес. Може да е случайно (малко сделки), но внимавай.", Warn)
+                }
             }
             if (fwd != null) {
                 Line("След теста", "${fwd.n} · ${signed(fwd.avgStress)}R", forwardColor(fwdState))
                 Hint("Сделки със сигнал след края на теста, по свещите в телефона — R при по-високите разходи от теста. Общо ${signed(fwd.totalR, 1)}R, печеливши ${fwd.wins} от ${fwd.n}.")
                 if (fwdState == Forward.State.WEAKER) Hint("След теста печели ясно по-малко от очакваното (под 1% шанс това да е случайно) — не влиза в препоръката.", Warn)
             }
+            if (back != null) {
+                Line("Назад, преди теста", "${back.n} · ${signed(back.avgStress)}R", if ((back.avgStress ?: 0.0) > 0) Buy else Warn)
+                Hint("${Backward.span(back)}, по по-стара часова история — R при по-високите разходи от теста. По години: " +
+                    back.years.joinToString(" · ") { y -> "${y.getOrNull(0)?.toInt() ?: "?"}: ${signed((y.getOrNull(2) ?: 0.0) / maxOf(1.0, y.getOrNull(1) ?: 1.0))}R" })
+            }
             if (r.entry.provisional && chance != null) Hint("Предварителна: правилата ѝ са добавени или преработени, след като историята вече е разгледана — " +
-                "тестът ѝ не е напълно чист и процентът може да е завишен. " + when (fwdState) {
-                    Forward.State.CONFIRMED -> "Потвърди се: след теста има ${fwd?.n ?: 0} сделки и общо е на плюс — може да е в препоръката."
-                    Forward.State.UNCONFIRMED -> "Не се потвърди: след теста има ${fwd?.n ?: 0} сделки, но общо не е на плюс — не влиза в препоръката."
-                    else -> "Затова влиза в препоръката само когато след теста има поне ${Forward.CONFIRM} сделки и общо е на плюс (засега ${fwd?.n ?: 0})."
+                "тестът ѝ не е напълно чист. " + when {
+                    catalog.confirmed(r.key) -> "Потвърди се: ${catalog.outsideLine(r.key)} — шансът ѝ е само по тях."
+                    (outside?.n ?: 0) >= Forward.CONFIRM -> "Не се потвърди: ${catalog.outsideLine(r.key)} — не влиза в препоръката."
+                    else -> "Затова влиза в препоръката само когато извън теста (назад и след него) има поне ${Forward.CONFIRM} сделки и общо е на плюс (засега ${outside?.n ?: 0})."
                 }, Warn)
             Line("Печеливши", e.winRate?.let { num(it, 1) + "%" } ?: "—")
             Line("Profit factor", num(e.profitFactor))
@@ -421,7 +510,7 @@ private fun StrategyCard(r: Row3, chance: Odds.Chance?, whyNot: String?, recomme
             Line("z срещу случайни входове", num(e.bench?.z) + " (${e.bench?.runs ?: 0} симулации)")
             e.long?.let { Line("Покупки", "${it.trades} · ${signed(it.avgR)}R") }
             e.short?.let { Line("Продажби", "${it.trades} · ${signed(it.avgR)}R") }
-            if (e.years.isNotEmpty()) Hint("По години: " + e.years.joinToString(" · ") { y -> "${y.getOrNull(0)?.toInt() ?: "?"}: ${signed(y.getOrNull(2))}R" })
+            if (e.years.isNotEmpty()) Hint("По години в теста: " + e.years.joinToString(" · ") { y -> "${y.getOrNull(0)?.toInt() ?: "?"}: ${signed(y.getOrNull(2))}R" })
             if (e.reason.isNotBlank()) Hint(e.reason, if (approved) Muted else Warn)
             if (r.entry.short.isNotBlank()) Text(r.entry.short, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
             if (r.entry.rules.isNotEmpty()) { Text("Вход:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)); r.entry.rules.forEach { Hint("• $it", MaterialTheme.colorScheme.onSurfaceVariant) } }

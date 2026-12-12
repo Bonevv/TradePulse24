@@ -38,6 +38,7 @@ import bg.tradepulse24.engine.Migrate
 import bg.tradepulse24.engine.MyRules
 import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropAccount
+import bg.tradepulse24.engine.Backward
 import bg.tradepulse24.engine.Forward
 import bg.tradepulse24.engine.aiClient
 import bg.tradepulse24.engine.Guide as TradeGuide
@@ -100,6 +101,10 @@ data class UiState(
     val settingsPage: String? = null,
     /** Проверката „от теста насам“ — за реда в „Стратегии“. */
     val forward: Forward.Status = Forward.Status(),
+    /** Проверката назад — за реда в „Стратегии“. */
+    val back: Backward.Status? = null,
+    /** Следените заедно след теста срещу очакваното (null — още няма сделки). */
+    val setCheck: Forward.SetCheck? = null,
 )
 
 /** Един ред от „Влязох“: сметката (null — без сметка), лотът и какво предложи пазачът (за „по правилата“ и „Пътят“). */
@@ -133,6 +138,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 migrated = true
             }
             val settings = files.settings()
+            val catalog = app.catalog
+            val selection = settings.selection(catalog)
             UiState(
                 ready = true, now = nowSeconds(), run = files.run(), calendar = files.calendar(), headlines = files.headlines(), cycle = files.cycleState(),
                 brief = files.brief(), settings = settings, prices = files.store.state(),
@@ -141,8 +148,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 accounts = files.accounts(),
                 paidToday = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).paidToday(nowSeconds()) }.getOrDefault(0),
                 aiState = runCatching { aiClient(app.http, app.secrets.keys(), files, settings).state() }.getOrDefault(AiState()),
-                selection = settings.selection(app.catalog),
+                selection = selection,
                 forward = Forward.status(app.forwardBook),
+                back = Backward.status(app.backBook, Backward.pool(catalog, selection)),
+                setCheck = Forward.setCheck(catalog, selection),
                 // Осемте и вече теглените кръстосани — без да се създават празни файлове за останалите.
                 coverage = Instruments.KEYS.filter { files.store.has(it, Bars.M15) }.associateWith { runCatching { files.store.bars(it, Bars.M15).lastOrNull()?.get(0)?.toLong() }.getOrNull() },
                 chat = files.chat(),
@@ -176,7 +185,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val report = withContext(Dispatchers.Default) { Runner.cycle(app, force, forwardNow) }
-                if (forwardNow) say(report.errors.firstOrNull { it.startsWith("Проверка занапред") } ?: "Проверката „от теста насам“ е готова.")
+                if (forwardNow) say(report.errors.firstOrNull { it.startsWith("Проверка занапред") || it.startsWith("Проверка назад") }
+                    ?: "Проверките са минали: занапред — всички; назад — още една част (тегли се на части заради лимитите на източника).")
                 if (!quiet) say(if (report.errors.isEmpty()) "Обновено" else report.errors.first())
             } catch (e: Throwable) {
                 say("Грешка: " + (e.message ?: e.javaClass.simpleName))
@@ -294,7 +304,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(change: (Settings) -> Settings) = viewModelScope.launch {
-        withContext(Dispatchers.IO) { Settings.save(app.files.settings, change(app.files.settings())) }
+        withContext(Dispatchers.IO) { Settings.save(app.files.settings, change(app.files.settings())); app.invalidate() }
         load()
     }
 

@@ -227,9 +227,11 @@ class ScreensTest {
         scrollTo(key)
         val list = compose.onAllNodes(hasScrollToKeyAction())[0].fetchSemanticsNode().boundsInRoot
         val nodes = compose.onAllNodesWithText(text).fetchSemanticsNodes()
-        val i = nodes.indices.filter { nodes[it].layoutInfo.isPlaced && nodes[it].boundsInRoot.top >= list.top && nodes[it].boundsInRoot.top < list.bottom }
-            .minByOrNull { nodes[it].boundsInRoot.top } ?: error("$key: няма „$text“ на екрана")
-        compose.onAllNodesWithText(text)[i].performScrollTo().performClick()
+        // Истинското място (не отрязаното от края на списъка): карта, която е почти изцяло над него, не се брои.
+        val id = nodes.filter { it.layoutInfo.isPlaced && it.positionInRoot.y >= list.top - 1 && it.positionInRoot.y < list.bottom }
+            .minByOrNull { it.positionInRoot.y }?.id ?: error("$key: няма „$text“ на екрана")
+        // По номера на елемента, не по поредния номер: списъкът може да подготви още редове между двете търсения.
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher("id $id") { it.id == id }).performScrollTo().performClick()
         compose.waitForIdle()
     }
 
@@ -390,7 +392,7 @@ class ScreensTest {
         page("Стратегии")
         compose.onAllNodes(hasText("?") and androidx.compose.ui.test.hasClickAction())[0].performClick()
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyCards() = shoot("phone-43-strategy-cards", Tab.SETTINGS, "проверява се 22/30") { page("Стратегии"); scrollTo("filters") }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyCards() = shoot("phone-43-strategy-cards", Tab.SETTINGS, "предварителна · 22/30") { page("Стратегии"); scrollTo("filters") }
 
     /** Проверката „от теста насам“ в картите: ясно по-слабата след теста и защо не е в препоръката. */
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyForward() =
@@ -408,6 +410,97 @@ class ScreensTest {
             page("Стратегии")
             compose.onAllNodes(hasText("?") and androidx.compose.ui.test.hasClickAction())[1].performClick()
         }
+
+    // Версия 9: проверка назад, разходите при брокера и часовете, по-простата карта.
+
+    /**
+     * Проверката назад насред пътя: златото (от 2015 г.) и йената (от 2016 г.) са изтеглени и част от комбинациите им са сметнати;
+     * другите инструменти още се теглят. Предварителната на злато (22 сделки след теста) получава 60 назад — и се потвърждава.
+     */
+    private fun backSample() {
+        val catalog = app.catalog
+        val files = app.files
+        val pool = bg.tradepulse24.engine.Backward.pool(catalog, files.settings().selection(catalog))
+        fun utc(y: Int, m: Int, d: Int) = java.time.LocalDate.of(y, m, d).atStartOfDay().toEpochSecond(java.time.ZoneOffset.UTC)
+        val starts = mapOf("XAUUSD" to utc(2015, 1, 2), "USDJPY" to utc(2016, 3, 1))
+        val pairs = pool.keys.associateWith { pair ->
+            val until = bg.tradepulse24.engine.Backward.until(catalog, pair)!!
+            if (pair in starts) bg.tradepulse24.engine.PastPair(until, starts[pair]!!, true, listOf("Twelve Data"))
+            else bg.tradepulse24.engine.PastPair(until, utc(2021, 6, 1), false, listOf("Twelve Data"))
+        }
+        // Средно точно avg: по години около него (±0,08R), последната година — остатъкът.
+        fun stats(key: String, n: Int, avg: Double): Pair<String, bg.tradepulse24.engine.BackStats> {
+            val pair = key.substringAfter('|')
+            val from = java.time.Instant.ofEpochSecond(starts[pair]!!).atZone(java.time.ZoneOffset.UTC).year
+            val years = (from..2023).toList()
+            val per = n / years.size
+            val rows = ArrayList<List<Double>>()
+            years.forEachIndexed { i, y ->
+                val k = if (i == years.lastIndex) n - per * (years.size - 1) else per
+                val sum = if (i == years.lastIndex) n * avg - rows.sumOf { it[2] } else k * (avg + if (i % 2 == 0) 0.08 else -0.08)
+                rows += listOf(y.toDouble(), k.toDouble(), Math.round(sum * 100) / 100.0)
+            }
+            val sumS = rows.sumOf { it[2] }
+            return key to bg.tradepulse24.engine.BackStats(n, sumS + n * 0.03, sumS, (n * 0.44).toInt(), starts[pair]!! + 5 * 86400,
+                pairs[pair]!!.until - 3 * 86400, rows, catalog.entry(key.substringBefore('|'))!!.version)
+        }
+        val combos = mapOf(
+            stats("lib_chandelier-H1|USDJPY", 262, 0.12), stats("lib_ema_9_21-H1|USDJPY", 301, 0.05),
+            stats("lib_psar_ema-H1|XAUUSD", 384, -0.03), stats("lib_ha_trend-H4|XAUUSD", 60, 0.22),
+        ).filterKeys { it.substringAfter('|') in pool && it.substringBefore('|') in pool[it.substringAfter('|')]!! }
+        check(combos.size == 4) { "примерът назад е за комбинации от проверката" }
+        bg.tradepulse24.engine.Backward.save(files.backward, bg.tradepulse24.engine.BackBook(catalog.dataEnd, pairs, combos))
+    }
+
+    /** „Моят брокер и часове“: по-скъпо злато (спред 6 + 7 $ комисиона) и търговия 9–18 ч. */
+    private fun brokerSample() = settings {
+        it.copy(broker = mapOf("XAUUSD" to bg.tradepulse24.engine.BrokerCost(6.0, 7.0), "EURUSD" to bg.tradepulse24.engine.BrokerCost(0.2, 7.0)),
+            hours = bg.tradepulse24.engine.TradeHours(9, 18))
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneBroker() = brokerSample().let {
+        shoot("phone-89-broker", Tab.SETTINGS, "в тези часове идват") { page("Моят брокер и часове") }
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneBrokerGold() = brokerSample().let {
+        shoot("phone-95-broker-gold", Tab.SETTINGS, "се смята с 0,7 пипса повече") {
+            page("Моят брокер и часове")
+            compose.onAllNodesWithText("се смята с 0,7 пипса повече", substring = true)[0].performScrollTo(); compose.waitForIdle()
+        }
+    }
+
+    /** Редовете под „Какво следиш“: разходите и часовете ми, общата проверка на следените, проверката след теста и назад. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategiesBack() = brokerSample().let { backSample(); shoot("phone-90-strategies-back", Tab.SETTINGS, "Назад, преди теста") {
+        page("Стратегии"); compose.onAllNodesWithText("Провери сега")[0].performScrollTo(); compose.waitForIdle()
+    } }
+
+    /** „?“ до проверката назад. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneBackHelp() = backSample().let {
+        shoot("phone-91-back-help", Tab.SETTINGS, "затова се показва реалното начало", dialog = true) {
+            page("Стратегии")
+            compose.onAllNodes(hasText("?") and androidx.compose.ui.test.hasClickAction())[2].performClick()
+        }
+    }
+
+    /** Картата в 3 реда и отворена „Подробно“: предварителната, потвърдена от сделките назад и след теста. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyDetail() = backSample().let {
+        shoot("phone-92-strategy-detail", Tab.SETTINGS, "Потвърди се") {
+            page("Стратегии"); press("lib_ha_trend-H4|XAUUSD", "Подробно ▾")
+            compose.onAllNodesWithText("Назад, преди теста", substring = true).fetchSemanticsNodes().let { check(it.isNotEmpty()) { "картата не се отвори" } }
+            compose.onAllNodesWithText("Потвърди се", substring = true)[0].performScrollTo(); compose.waitForIdle()
+        }
+    }
+
+    /** Картите затворени: по 3 реда. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStrategyShort() =
+        shoot("phone-93-strategy-short", Tab.SETTINGS, "Подробно ▾") { page("Стратегии"); scrollTo("lib_chandelier-H1|USDJPY") }
+
+    /** AI: платените доставчици без ключ — под „Още…“. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneAiMore() = shoot("phone-94-ai-more", Tab.SETTINGS, "доставчици — повечето платени") {
+        page("AI")
+        compose.onAllNodesWithText("доставчици — повечето платени", substring = true)[0].performScrollTo(); compose.waitForIdle()
+    }
+
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCompareMine() = settings { it.copy(tradeStyle = "swing", selected = setOf("lib_ha_trend-H4|XAUUSD", "lib_supertrend_ema-H4|USDJPY", "lib_bb_revert-H4|USDJPY")) }.let {
         shoot("phone-44-compare-mine", Tab.SETTINGS, "Твоят избор") { page("Стратегии") }
     }

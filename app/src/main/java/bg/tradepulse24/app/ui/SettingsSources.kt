@@ -138,6 +138,19 @@ private fun Settings.withModel(p: String, model: String): Settings = when (p) {
     else -> copy(aiModels = if (model.isBlank()) aiModels - p else aiModels + (p to model))
 }
 
+/** Разменя местата на a и b (за стрелките, когато част от списъка е скрита под „Още“). */
+private fun <T> List<T>.swap(a: T, b: T): List<T> {
+    val i = indexOf(a); val j = indexOf(b)
+    if (i < 0 || j < 0) return this
+    return toMutableList().also { it[i] = b; it[j] = a }
+}
+
+/** „▸ Още N …“ / „▴ Скрий …“ — за платените и тези с ключ, когато не се ползват. */
+@Composable
+internal fun MoreToggle(open: Boolean, more: String, less: String, onToggle: () -> Unit) {
+    TextButton(onClick = onToggle) { Text(if (open) "▴ $less" else "▸ $more", fontSize = 13.sp) }
+}
+
 private fun <T> List<T>.move(i: Int, by: Int): List<T> {
     val j = i + by
     if (i !in indices || j !in indices) return this
@@ -152,12 +165,16 @@ internal fun AiOrderSection(state: UiState, vm: MainViewModel) {
         "Groq + Gemini (безплатни). По желание един платен най-горе: Claude или OpenAI за качество, DeepSeek за най-ниска цена.")
     Text("Ред на доставчиците", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
     val order = s.aiOrder
-    for ((i, p) in order.withIndex()) {
+    // Безплатните и тези с ключ — винаги; другите (повечето платени) — под „Още“, докато нямат ключ.
+    var more by rememberSaveable { mutableStateOf(false) }
+    val hidden = order.filter { state.keys[it] != true && it !in AiClient.FREE }
+    val shown = if (more) order else order - hidden.toSet()
+    for ((i, p) in shown.withIndex()) {
         val has = state.keys[p] == true
         val cost = COST[p] ?: if (p in AiClient.FREE) Cost.FREE else Cost.PAID
         SourceRow(AiClient.NAMES[p] ?: p, cost, if (has) "ключът е запазен" else "няма ключ", if (has) Buy else Muted, has, Guides.ai(p), rank = i + 1,
-            onUp = if (i > 0) ({ set { it.copy(aiOrder = order.move(i, -1)) } }) else null,
-            onDown = if (i < order.size - 1) ({ set { it.copy(aiOrder = order.move(i, 1)) } }) else null,
+            onUp = if (i > 0) ({ set { it.copy(aiOrder = order.swap(p, shown[i - 1])) } }) else null,
+            onDown = if (i < shown.size - 1) ({ set { it.copy(aiOrder = order.swap(p, shown[i + 1])) } }) else null,
             extra = if (!has) null else ({
                 val auto = AiClient.DEFAULT_MODEL[p]?.let { "празно = $it" } ?: if (p == AiClient.CUSTOM) "задължително" else "празно = автоматично"
                 ModelField("Модел ($auto)", s.model(p)) { v -> set { it.withModel(p, v) } }
@@ -171,6 +188,7 @@ internal fun AiOrderSection(state: UiState, vm: MainViewModel) {
                 }
             }))
     }
+    if (hidden.isNotEmpty()) MoreToggle(more, "Още ${hidden.size} доставчици — повечето платени, без ключ", "Скрий доставчиците без ключ") { more = !more }
     HorizontalDivider(Modifier.padding(vertical = 8.dp))
     Text("Дневен лимит извън Groq и Gemini", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -213,9 +231,15 @@ internal fun FeedsSection(state: UiState, vm: MainViewModel) {
         Pill(Cost.FREE.label, Cost.FREE.color)
         Hint("  Всички RSS са безплатни и без ключ. Finnhub и Alpha Vantage искат ключ (безплатен план).")
     }
+    var moreApi by rememberSaveable { mutableStateOf(false) }
     for ((kind, title) in Feeds.KINDS) {
         val list = s.feeds.filter { it.kind == kind }
         if (list.isEmpty()) continue
+        // Услугите с ключ (Finnhub, Alpha Vantage) — под „Още“, докато нито една няма ключ и не е включена.
+        if (kind == "api" && list.none { it.enabled || state.keys[it.id] == true }) {
+            MoreToggle(moreApi, "$title: ${list.joinToString { it.name.substringBefore(" ") }}", "Скрий услугите с ключ") { moreApi = !moreApi }
+            if (!moreApi) continue
+        }
         Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
         if (kind == "official") Hint("Само за някои показатели (заетост, инфлация и др.) — резултатът се чете от текста на съобщението.")
         for (f in list) FeedRow(f, state, { v -> change(f.id) { it.copy(enabled = v) } },
@@ -329,7 +353,11 @@ internal fun CalendarSourcesSection(state: UiState, vm: MainViewModel) {
     Notice("ForexFactory дава безплатно само текущата седмица (неделя – събота) — новата се появява в неделя. За следващите седмици включи още източници.")
     TipBox("Всички заедно — повторенията се махат автоматично.",
         "Безплатно: ForexFactory + Централни банки + ONS. За пълни следващи седмици с прогнози — ЕДИН платен (FMP или Finnhub).")
+    // Тези с ключ (FMP, Finnhub, Trading Economics) — под „Още“, докато нямат ключ и са изключени.
+    var more by rememberSaveable { mutableStateOf(false) }
+    val hidden = CalendarSources.ALL.filter { id -> CalendarSources.KEY[id]?.let { state.keys[it] != true } == true && id !in s.calendarOn }
     for (id in CalendarSources.ALL) {
+        if (!more && id in hidden) continue
         val on = id in s.calendarOn
         val key = CalendarSources.KEY[id]
         val hasKey = key == null || state.keys[key] == true
@@ -346,4 +374,5 @@ internal fun CalendarSourcesSection(state: UiState, vm: MainViewModel) {
             checked = on, onCheck = { v -> set { it.copy(calendarOn = if (v) it.calendarOn + id else it.calendarOn - id) } },
             note = if (id == CalendarSources.BANKS && on) "Датите стигат до ${CalendarSources.BANKS_UNTIL.monthValue}.${CalendarSources.BANKS_UNTIL.year}." else null)
     }
+    if (hidden.isNotEmpty()) MoreToggle(more, "Още ${hidden.size} с ключ: ${hidden.joinToString { CalendarSources.name(it).substringBefore(" (") }}", "Скрий източниците без ключ") { more = !more }
 }

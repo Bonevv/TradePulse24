@@ -114,6 +114,19 @@ class SignalEngine private constructor(private val js: QuickJs, private val thre
         return JSON.decodeFromString(ForwardRun.serializer(), call("TP.forward", sb.toString()))
     }
 
+    /** Проверка назад: обобщение на сделките със сигнал преди until върху старата история от store (TP.backward). */
+    suspend fun backward(now: Long, store: PriceStore, items: Map<String, List<String>>, until: Long): BackRun {
+        val pairs = items.values.flatten().toSortedSet()
+        val sb = prices(now, store, pairs)
+        sb.append(",\"until\":").append(until).append(",\"items\":[")
+        items.entries.forEachIndexed { i, (id, list) ->
+            if (i > 0) sb.append(',')
+            sb.append("{\"id\":").append(str(id)).append(",\"pairs\":[").append(list.joinToString(",") { str(it) }).append("]}")
+        }
+        sb.append("]}")
+        return JSON.decodeFromString(BackRun.serializer(), call("TP.backward", sb.toString()))
+    }
+
     /** Превод на заглавия от календара: двойки [на български, обяснение]. */
     suspend fun translate(titles: List<String>): List<Pair<String, String>> {
         if (titles.isEmpty()) return emptyList()

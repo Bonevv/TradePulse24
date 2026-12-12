@@ -32,9 +32,21 @@ object Odds {
 
     /**
      * edge — вероятност истинският резултат да е над нулата; after — шанс за плюс след TRADES сделки; r — очакван R на сделка след свиването
-     * (и сделките след теста, ако има); testR — същото само по теста; sd — разсейването на R; forward — колко сделки след теста са включени.
+     * (и сделките извън теста, ако има; и по-високите разходи при моя брокер); testR — само по теста, с разходите от теста; sd — разсейването на R;
+     * forward / back — колко сделки след теста / назад (преди него) са включени; cost — колко R на сделка са махнати заради разходите при брокера;
+     * fresh — предварителна, съдена само по сделките извън теста (виж chance).
      */
-    data class Chance(val edge: Double, val after: Double, val r: Double, val testR: Double = r, val sd: Double = 0.0, val forward: Int = 0)
+    data class Chance(val edge: Double, val after: Double, val r: Double, val testR: Double = r, val sd: Double = 0.0, val forward: Int = 0,
+                      val back: Int = 0, val cost: Double = 0.0, val fresh: Boolean = false) {
+        /** Всички сделки извън теста в шанса. */
+        val outside: Int get() = forward + back
+    }
+
+    /** Сделки извън теста: брой и сбор R при стрес — назад (Backward) или след теста (Forward). */
+    data class Sample(val n: Int, val sumStress: Double) {
+        val avg: Double? get() = if (n > 0) sumStress / n else null
+        operator fun plus(o: Sample?) = if (o == null) this else Sample(n + o.n, sumStress + o.sumStress)
+    }
 
     /** (Шарп на сделка със стрес, стандартна грешка, разсейване на R) — от средното R, t-статистиката и броя сделки. */
     private fun measure(e: PairEval): Triple<Double, Double, Double>? {
@@ -66,25 +78,47 @@ object Odds {
      * всяка тежи колкото една сделка от теста в мярката „Шарп на сделка“. Прегледът на историята (първите 70% срещу последните 30%)
      * не показва, че предимството на стратегиите се мени с времето повече от случайността, затова тестът не се „забравя“.
      */
-    fun chance(e: PairEval, prior: Prior, forward: Forward.Stats? = null): Chance? {
+    fun chance(e: PairEval, prior: Prior, forward: Forward.Stats? = null): Chance? =
+        chance(e, prior, forward, back = null)
+
+    /**
+     * Шансът: тестът (свит към общото средно — поправката за късмета) и сделките извън него — след теста (forward) и назад, върху по-стара
+     * история (back). Те са чиста проверка и се добавят като нови наблюдения: всяка тежи колкото една сделка от теста в мярката „Шарп на сделка“.
+     * Прегледът на историята (първите 70% срещу последните 30%) не показва, че предимството се мени с времето повече от случайността,
+     * затова тестът не се „забравя“.
+     *
+     * provisional — правилата са добавени или променени след разглеждане на историята от теста, затова тестът ѝ не е чист. Щом има поне
+     * Forward.CONFIRM сделки извън теста, шансът ѝ е само по тях: общото средно (какво дават тестваните стратегии изобщо) + сделките извън теста.
+     *
+     * cost — с колко R на сделка разходите при моя брокер са над тези от стрес теста (BrokerCosts): махат се от очаквания резултат.
+     * Само по-строго — по-ниски разходи не вдигат шанса (тестът вече е с двоен спред).
+     */
+    fun chance(e: PairEval, prior: Prior, forward: Forward.Stats?, back: Sample?, provisional: Boolean = false, cost: Double = 0.0): Chance? {
         val (sharpe, se, sd) = measure(e) ?: return null
         val tau2 = prior.sd * prior.sd
         val b = se * se / (se * se + tau2)
         val m1 = b * prior.mean + (1 - b) * sharpe
         val v1 = (1 - b) * se * se
-        var mean = m1
-        var v = v1
-        var count = 0
-        val avg = forward?.avgStress
-        if (forward != null && forward.n > 0 && avg != null && sd > 0 && v1 > 0) {
-            count = forward.n
-            val w = 1 / v1 + count
-            mean = (m1 / v1 + count * (avg / sd)) / w
+        val fwd = forward?.let { f -> f.avgStress?.let { Sample(f.n, it * f.n) } }?.takeIf { it.n > 0 }
+        val bk = back?.takeIf { it.n > 0 }
+        val out = (fwd ?: Sample(0, 0.0)) + bk
+        // Предварителна с достатъчно сделки извън теста: от общото средно, без теста.
+        val fresh = provisional && out.n >= Forward.CONFIRM && tau2 > 0
+        val m0 = if (fresh) prior.mean else m1
+        val v0 = if (fresh) tau2 else v1
+        var mean = m0
+        var v = v0
+        val avg = out.avg
+        if (out.n > 0 && avg != null && sd > 0 && v0 > 0) {
+            val w = 1 / v0 + out.n
+            mean = (m0 / v0 + out.n * (avg / sd)) / w
             v = 1 / w
         }
+        val shift = if (cost > 0 && sd > 0) cost / sd else 0.0
+        mean -= shift
         val n = TRADES.toDouble()
         fun p(x: Double, s: Double) = if (s <= 0) (if (x > 0) 1.0 else 0.0) else phi(x / s)
-        return Chance(p(mean, sqrt(v)), p(n * mean, sqrt(n + n * n * v)), mean * sd, m1 * sd, sd, count)
+        return Chance(p(mean, sqrt(v)), p(n * mean, sqrt(n + n * n * v)), mean * sd, m1 * sd, sd, fwd?.n ?: 0, bk?.n ?: 0, shift * sd, fresh)
     }
 
     /** Нормалното разпределение (грешка под 2·10⁻⁷). */

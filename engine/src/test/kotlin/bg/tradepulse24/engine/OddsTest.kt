@@ -1,6 +1,7 @@
 package bg.tradepulse24.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -167,9 +168,20 @@ class OddsTest {
             "p1|USDJPY" to FwdCombo(trades(30, 0.4), 999_999),
             "g1|GBPUSD" to FwdCombo(trades(25, -0.8), 999_999),
         ), doneAt = 5000)
-        val c = base.withForward(book)
-        assertEquals(5000, c.forwardDone)
-        assertEquals(Forward.State.CONFIRMED, c.forwardState("p1|USDJPY"))
+        val onlyForward = base.withForward(book)
+        assertEquals(5000, onlyForward.forwardDone)
+        assertEquals(Forward.State.CONFIRMED, onlyForward.forwardState("p1|USDJPY"))
+        assertTrue(onlyForward.confirmed("p1|USDJPY"))
+        // Предварителна с поне 30 сделки извън теста: шансът е само по тях (общото средно + тези сделки), тестът не се брои.
+        val fresh = onlyForward.chance("p1|USDJPY")!!
+        assertTrue(fresh.fresh)
+        assertTrue("30 сделки не стигат при толкова слаби тествани изобщо: ${fresh.edge}", fresh.edge < Odds.GOOD)
+        assertFalse(onlyForward.eligible("p1|USDJPY"))
+        assertEquals("шанс под 65%", onlyForward.blocker("p1|USDJPY"))
+        // С проверката назад: 200 сделки средно +0,3R — вече е ясно над 65%.
+        val c = onlyForward.withBackward(BackBook(since = 1000, combos = mapOf("p1|USDJPY" to BackStats(200, 70.0, 60.0, 120, 100, 900))))
+        assertEquals(230, c.chance("p1|USDJPY")!!.outside)
+        assertEquals(200, c.chance("p1|USDJPY")!!.back)
         assertEquals(Forward.State.WEAKER, c.forwardState("g1|GBPUSD"))
         assertEquals(Forward.State.NONE, c.forwardState("e1|EURUSD"))
         assertTrue("потвърдената предварителна влиза", c.eligible("p1|USDJPY"))

@@ -124,6 +124,44 @@ object Forward {
     /** Започва ли нова обиколка: няма текуща и последната е започнала преди поне EVERY. */
     fun due(book: ForwardBook, now: Long): Boolean = book.queue.isEmpty() && now - book.passAt >= EVERY
 
+    /**
+     * Общата проверка на следените след теста: n сделки, сбор R (при по-високите разходи от теста) срещу очаквания по теста
+     * (Σ сделки × очакван R на сделка) и разсейването на сбора. z ≤ ALARM_Z при поне ALARM_MIN сделки — ясно под очакваното.
+     */
+    data class SetCheck(val n: Int, val combos: Int, val actual: Double, val expected: Double, val sd: Double) {
+        val z: Double? get() = if (sd > 0) (actual - expected) / sd else null
+        val alarm: Boolean get() = n >= ALARM_MIN && (z ?: 0.0) <= ALARM_Z
+        /** „Следените след теста: 34 сделки · общо +3,2R при очаквани +2,1R“. */
+        val line: String get() = "Следените след теста: $n ${if (n == 1) "сделка" else "сделки"} · общо ${r1(actual)} при очаквани ${r1(expected)}"
+        /** Сборът — с един знак след запетаята, за да се сравняват лесно. */
+        private fun r1(v: Double) = (if (v < 0) "−" else "+") + Guide.num(kotlin.math.abs(v), 1) + "R"
+    }
+
+    /**
+     * Сделките след теста на всички следени заедно. Поотделно всяка комбинация има малко сделки и тревогата („по-слаба след теста“) идва
+     * късно; заедно — по-рано личи, ако целият избор работи по-зле от очакваното (напр. пазарът се е сменил).
+     */
+    fun setCheck(catalog: Catalog, keys: Collection<String>): SetCheck? {
+        var n = 0; var actual = 0.0; var expected = 0.0; var variance = 0.0; var combos = 0
+        for (key in keys.distinct()) {
+            val f = catalog.forwardOf(key)?.takeIf { it.n > 0 } ?: continue
+            val avg = f.avgStress ?: continue
+            val c = catalog.chance(key) ?: continue
+            n += f.n; combos += 1
+            actual += avg * f.n
+            expected += c.testR * f.n
+            variance += f.n * c.sd * c.sd
+        }
+        return if (n == 0) null else SetCheck(n, combos, actual, expected, sqrt(variance))
+    }
+
+    /** Известие веднъж (за този край на теста), когато следените заедно са ясно под очакваното. */
+    fun setAlarm(check: SetCheck, since: Long, now: Long): Announcement =
+        Announcement("set-weaker:$since", "strategies", now, "Следените стратегии вървят под очакваното",
+            check.line + ".\nЗаедно са ясно под очакваното по теста (така се случва случайно около веднъж на 100). Може пазарът да се е сменил. " +
+                "Намали риска или следи по-малко, докато не се оправят — виж Стратегии.",
+            "Следените стратегии след теста вървят ясно под очакваното. Виж Стратегии.", false, true)
+
     /** „12 сделки след теста, средно +0,15R“ (при стрес — по-високите разходи от теста). */
     fun line(f: Stats?): String {
         val avg = f?.avgStress
@@ -147,16 +185,19 @@ object Forward {
         fun provisional(key: String) = catalog.entry(key.substringBefore('|'))?.provisional == true
         val lines = ArrayList<String>()
         for (k in added) {
-            val why = if (provisional(k) && catalog.forwardState(k) == State.CONFIRMED) "потвърди се: " + line(catalog.forwardOf(k))
+            val why = if (provisional(k) && catalog.confirmed(k)) "потвърди се: " + catalog.outsideLine(k)
                 else "по-доходна сега · шанс ${catalog.chance(k)?.let { Guide.pct(it.edge) } ?: "?"}%"
             lines.add("➕ ${name(k)} — $why")
         }
         for (k in removed) {
+            val share = catalog.share(k)
             val why = when {
                 catalog.entry(k.substringBefore('|')) == null -> "вече я няма в каталога"
                 catalog.forwardState(k) == State.WEAKER -> "по-слаба след теста: " + line(catalog.forwardOf(k))
-                (catalog.chance(k)?.edge ?: 0.0) < Odds.GOOD -> "шансът падна под ${Guide.pct(Odds.GOOD)}%"
-                provisional(k) && catalog.forwardState(k) != State.CONFIRMED -> "предварителна, вече не е потвърдена: " + line(catalog.forwardOf(k))
+                provisional(k) && !catalog.confirmed(k) -> "предварителна, вече не е потвърдена: " + catalog.outsideLine(k)
+                (catalog.chance(k)?.edge ?: 0.0) < Odds.GOOD -> "шансът падна под ${Guide.pct(Odds.GOOD)}%" +
+                    ((catalog.backOf(k)?.takeIf { it.n > 0 })?.let { " (" + Backward.line(it) + ")" } ?: "")
+                share != null && share < TradeHours.MIN_SHARE -> "в часовете ти идват само ${(share * 100).toInt()}% от сигналите ѝ"
                 else -> "изместена от по-доходна"
             }
             lines.add("➖ ${name(k)} — $why")

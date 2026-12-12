@@ -37,17 +37,21 @@ object Guide {
     /** Като в „Стратегии“: 1–99%, закръглено надолу. */
     fun pct(p: Double): Int = floor(p * 100).toInt().coerceIn(1, 99)
 
+    /** Число с точно digits знака след десетичната запетая: 4,2 · 6,0. */
+    fun num(v: Double, digits: Int): String = java.math.BigDecimal(v).setScale(digits, java.math.RoundingMode.HALF_UP).toPlainString().replace('.', ',')
+
     private fun signedR(r: Double) = (if (r < 0) "−" else "+") + Speech.r(abs(r)) + "R"
 
     // ——— Шанс ———
 
     /**
      * edge — вероятност стратегията наистина да печели на инструмента (Odds); after — шанс за плюс след 30 сделки; win — дял печеливши
-     * в теста; ratio — колко пъти средната печалба е по-голяма от средната загуба; trades — сделки в теста; forward — сделки след теста
-     * (проверката „от теста насам“), включени в шанса, и средният им R при стрес; confirmed — предварителната се потвърди след теста.
+     * в теста; ratio — колко пъти средната печалба е по-голяма от средната загуба; trades — сделки в теста; forward — сделки извън теста
+     * (назад и „от теста насам“), включени в шанса, и средният им R при стрес; confirmed — предварителната се потвърди извън теста;
+     * cost — колко R на сделка махат разходите при брокера (над тези от теста).
      */
     data class Quality(val edge: Double?, val after: Double?, val win: Double?, val ratio: Double?, val trades: Int, val provisional: Boolean,
-                       val forward: Int = 0, val forwardAvg: Double? = null, val confirmed: Boolean = false) {
+                       val forward: Int = 0, val forwardAvg: Double? = null, val confirmed: Boolean = false, val cost: Double = 0.0) {
         val level: Level? get() = edge?.let(::chanceLevel)
         val pct: Int? get() = edge?.let(::pct)
         /** „шанс висок · 91%“ */
@@ -58,9 +62,9 @@ object Guide {
         val c = catalog.chance(key)
         val e = catalog.evalOf(key)
         val st = Payoff.stats(e)
-        val f = catalog.forwardOf(key)?.takeIf { it.n > 0 }
+        val o = catalog.outside(key)
         return Quality(c?.edge, c?.after, e?.winRate?.let { it / 100 }, st?.takeIf { it.avgLoss > 0 }?.let { it.avgWin / it.avgLoss }, e?.trades ?: 0,
-            catalog.entry(key.substringBefore('|'))?.provisional == true, f?.n ?: 0, f?.avgStress, catalog.forwardState(key) == Forward.State.CONFIRMED)
+            catalog.entry(key.substringBefore('|'))?.provisional == true, o?.n ?: 0, o?.avg, catalog.confirmed(key), c?.cost ?: 0.0)
     }
 
     /** Какво значи процентът — за „Защо?“. */
@@ -76,8 +80,9 @@ object Guide {
         }
         sb.append(".")
         q.after?.let { sb.append(" Шанс да си на плюс след ${Odds.TRADES} сделки по нея: ${pct(it)}%.") }
-        if (q.forward > 0) sb.append(" В шанса са и ${q.forward} ${if (q.forward == 1) "сделка" else "сделки"} след края на теста (средно ${signedR(q.forwardAvg ?: 0.0)} при стрес).")
-        if (q.provisional) sb.append(if (q.confirmed) " Предварителна — правилата ѝ са добавени или променени след разглеждане на историята, но се потвърди със сделките след теста."
+        if (q.forward > 0) sb.append(" В шанса са и ${q.forward} ${if (q.forward == 1) "сделка" else "сделки"} извън теста — назад и след него (средно ${signedR(q.forwardAvg ?: 0.0)} при стрес).")
+        if (q.cost > 0.0005) sb.append(" Разходите при брокера ти (над тези от теста) махат по ${signedR(-q.cost).removePrefix("−")} на сделка.")
+        if (q.provisional) sb.append(if (q.confirmed) " Предварителна — правилата ѝ са добавени или променени след разглеждане на историята, но се потвърди със сделките извън теста и шансът ѝ е по тях."
             else " Внимание: предварителна — правилата ѝ са добавени или променени след разглеждане на историята, процентът може да е завишен.")
         return sb.toString()
     }

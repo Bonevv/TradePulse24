@@ -31,6 +31,26 @@ const list = [];
 for (const strat of [...FX.CODED, ...FX.LIBRARY, ...FX.RESEARCH]) for (const tf of strat.tfs) if (!FX.isRetired(strat, tf)) list.push([strat, tf]);
 const entries = [], started = Date.now();
 const r3 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 1000) / 1000);
+/* Часът в София на сигнала (часовите зони на София са цели часове, затова кешът е по час). */
+const sofiaFormat = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Sofia", hour: "2-digit", hourCycle: "h23" }), sofiaCache = new Map();
+const sofiaHour = (t) => {
+  const k = Math.floor(t / 3600);
+  if (!sofiaCache.has(k)) sofiaCache.set(k, Number(sofiaFormat.format(new Date(k * 3600 * 1000))) % 24);
+  return sofiaCache.get(k);
+};
+/* pip_r — един пип в R (средно за приключените сделки): с него телефонът превръща по-високия спред и комисионната
+   при твоя брокер в R на сделка. hours — само за одобрените: по час на сигнала (София) [брой сделки, сума R при стрес теста]. */
+const extras = (trades, pair, allowed) => {
+  const info = FX.PAIRS[pair], closed = trades.filter((t) => t.pair === pair && t.status === "closed" && Number.isFinite(t.r));
+  const ratios = closed.map((t) => Math.abs(t.fill_price - t.stop0)).filter((risk) => risk > 0).map((risk) => info.pip / risk);
+  const out = { pip_r: ratios.length ? Math.round(ratios.reduce((a, b) => a + b, 0) / ratios.length * 1e5) / 1e5 : null };
+  if (allowed) {
+    const hours = Array.from({ length: 24 }, () => [0, 0]);
+    for (const t of closed) { const h = hours[sofiaHour(t.signal_time)]; h[0] += 1; h[1] += FX.stressR(t); }
+    out.hours = hours.map(([n, sum]) => [n, Math.round(sum * 100) / 100]);
+  }
+  return out;
+};
 list.forEach(([strat, tf], k) => {
   const res = engine.trades(strat, tf);
   if (!res.start) return;
@@ -46,6 +66,7 @@ list.forEach(([strat, tf], k) => {
       long: p.directions?.long || null, short: p.directions?.short || null,
       bench: p.benchmark ? { z: p.benchmark.z, pct: p.benchmark.percentile, mean_r: p.benchmark.mean_r, long_share: p.benchmark.long_share, runs: p.benchmark.runs } : null,
       status: p.assessment.status, allowed: !!p.assessment.allowed, label: p.assessment.label, reason: p.assessment.reason,
+      ...extras(res.trades, p.pair, !!p.assessment.allowed),
     })),
   });
   if ((k + 1) % 10 === 0 || k + 1 === list.length) console.log(`${k + 1}/${list.length} · ${Math.round((Date.now() - started) / 1000)} s`);

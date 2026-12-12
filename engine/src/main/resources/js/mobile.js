@@ -214,6 +214,43 @@
   }
 
   /** input: { now, prices: {PAIR: {M15, H1, D1}}, quotes, id: "key-TF", pair, bars, keep } → свещи, сделки на стратегията и линиите ѝ. */
+  /* Проверка назад: същите правила върху по-стара часова история (преди началото на теста). Само обобщение, не всяка сделка —
+     за години назад сделките може да са хиляди. Броят се сигнали от 300-ната свещ (индикаторите „загряват“) до until (без него).
+     Без 15-минутни свещи: в часовата свещ стопът се проверява преди целта (по-строго), затова резултатът е по-скоро занижен. */
+  TP.backward = function (text) {
+    const input = JSON.parse(text), until = input.until || 0;
+    const engine = new FX.Engine(input.prices || {}, {}, {}).build(input.now);
+    const results = [], errors = [];
+    for (const item of input.items || []) {
+      const [key, tf] = split(item.id), strat = strategies[key];
+      if (!strat || !strat.tfs.includes(tf)) { errors.push("Няма стратегия " + item.id); continue; }
+      const pairs = (item.pairs || []).filter((p) => engine.get(p, tf));
+      if (!pairs.length) continue;
+      try {
+        const res = engine.trades(strat, tf, pairs);
+        for (const pair of pairs) {
+          const s = engine.get(pair, tf), from = s.t[Math.min(s.n - 1, 300)] + s.sec;
+          const own = res.trades.filter((t) => t.pair === pair && t.status === "closed" && t.signal_time >= from && t.signal_time < until && Number.isFinite(t.r) && Number.isFinite(t.exit_time));
+          const years = {};
+          let sumR = 0, sumS = 0, wins = 0, first = 0, last = 0;
+          for (const t of own) {
+            const st = FX.stressR(t), y = new Date(t.signal_time * 1000).getUTCFullYear();
+            sumR += t.r; sumS += st; if (t.r > 0) wins += 1;
+            if (!first || t.signal_time < first) first = t.signal_time;
+            if (t.signal_time > last) last = t.signal_time;
+            const row = years[y] || (years[y] = [y, 0, 0]);
+            row[1] += 1; row[2] += st;
+          }
+          results.push({ key: item.id + "|" + pair, from, n: own.length, sum_r: FX.round(sumR, 3), sum_s: FX.round(sumS, 3), wins, first, last,
+            years: Object.values(years).sort((a, b) => a[0] - b[0]).map(([y, n, sum]) => [y, n, FX.round(sum, 2)]) });
+        }
+      } catch (error) {
+        errors.push(item.id + ": " + (error && error.message ? error.message : String(error)));
+      }
+    }
+    return JSON.stringify({ now: input.now, until, results, errors });
+  };
+
   TP.chart = function (text) {
     const input = JSON.parse(text);
     const [key, tf] = split(input.id), strat = strategies[key];

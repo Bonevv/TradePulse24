@@ -108,6 +108,13 @@ data class Settings(
      * за да не се пише всеки път. Един за всички сметки: ако брокерите ти се различават, смени го преди сделката.
      */
     val contracts: Map<String, ContractSpec> = emptyMap(),
+    /**
+     * Разходите при моя брокер по инструмент (спред и комисиона). Ако са над тези от стрес теста (двоен спред), шансът и очакваният
+     * резултат се смятат с разликата (BrokerCosts). Празно — както в теста.
+     */
+    val broker: Map<String, BrokerCost> = emptyMap(),
+    /** Часовете, в които мога да търгувам (София): очакваният резултат и препоръката за 15 мин. и 1 час са по тях (TradeHours). */
+    val hours: TradeHours = TradeHours(),
 ) {
     /** Запомненият договор за CFD (null — двойка, метал или още не е въведен). */
     fun contract(pair: String): ContractSpec? = contracts[pair]?.takeIf { it.valid && Instruments.get(pair)?.cfd == true }

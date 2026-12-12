@@ -84,6 +84,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
             PageHeader(page) { pageName = null }
             when (page) {
                 SettingsPage.STRATEGIES -> {}
+                SettingsPage.BROKER -> BrokerSection(state, vm)
                 SettingsPage.KEYS -> KeysSection(state, vm)
                 SettingsPage.PRICES -> {
                     Panel { PriceSourcesSection(state, vm) }
@@ -213,7 +214,7 @@ internal fun Toggle(text: String, value: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun Stepper(value: Int, range: IntRange, onChange: (Int) -> Unit) {
+internal fun Stepper(value: Int, range: IntRange, onChange: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { onChange(if (value - 1 < range.first) range.last else value - 1) }) { Text("−") }
         Text("$value:00", fontWeight = FontWeight.SemiBold)
