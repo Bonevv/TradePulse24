@@ -4,8 +4,10 @@
   const compact = (s) => Object.fromEntries(["trades", "avg_r", "profit_factor", "total_r", "max_dd_r", "win_rate"].filter((k) => s[k] !== undefined).map((k) => [k, s[k]]));
   /* По-високи разходи за стрес теста: още един спред, приплъзване и финансиране за всеки ден
      в позиция (годишен процент от цената). Злато при покупка и продажбата на USD/JPY и USD/CHF
-     обикновено плащат повече суап. Въведеният реален суап заменя предположението. */
-  FX.STRESS = { slippage_pips: 0.3, carry_pct: { default: 1, XAUUSD_long: 5, USDJPY_short: 3, USDCHF_short: 3 } };
+     обикновено плащат повече суап; при кръстосаните — страната срещу по-високата лихва (приблизително, по лихвите
+     в края на 2026 + надценка на брокера). Въведеният реален суап заменя предположението. */
+  FX.STRESS = { slippage_pips: 0.3, carry_pct: { default: 1, XAUUSD_long: 5, USDJPY_short: 3, USDCHF_short: 3,
+    EURJPY_short: 2.5, GBPJPY_short: 4, AUDJPY_short: 3.5, EURCHF_short: 2.5, EURGBP_long: 2.5, EURAUD_long: 2.5 } };
   /* Сравнение със случайни входове: z ≥ 1.65 е над ~95%, z ≥ 2.33 — над ~99% от случайните варианти. */
   FX.BENCH = { runs: 60, watch_z: 1.65, suitable_z: 2.33 };
   FX.stressR = function (t) {

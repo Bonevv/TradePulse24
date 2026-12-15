@@ -3,12 +3,26 @@ package bg.tradepulse24.engine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 data class Bench(val z: Double = 0.0, val pct: Int = 0, @SerialName("mean_r") val meanR: Double = 0.0, @SerialName("long_share") val longShare: Double = 0.0, val runs: Int = 0)
 
 @Serializable
 data class Side(val trades: Int = 0, @SerialName("avg_r") val avgR: Double? = null)
+
+/** Кръстосана двойка: същата проверка с най-широката или с най-тясната възможна свещ (виж Crosses). */
+@Serializable
+data class ModeEval(
+    val trades: Int = 0,
+    @SerialName("avg_r") val avgR: Double? = null,
+    @SerialName("stress_r") val stressR: Double? = null,
+    val z: Double? = null,
+    val status: String = "",
+    val allowed: Boolean = false,
+)
 
 @Serializable
 data class PairEval(
@@ -32,6 +46,13 @@ data class PairEval(
     @SerialName("pip_r") val pipR: Double? = null,
     /** Само за одобрените: по час на сигнала (София, 0–23) — [сделки, сбор R при стрес] в теста. За часовете, в които търгувам. */
     val hours: List<List<Double>>? = null,
+    /**
+     * Версия 10, само за одобрените с фиксиран стоп: с колко R на сделка (при стрес) „стоп на входа, когато цената стигне +1R“
+     * променя резултата в теста — отрицателно: по-лошо. Сравнение по същата история, не нова проверка.
+     */
+    val be1: Double? = null,
+    /** Само кръстосаните, одобрени със средната свещ: "wide" и "narrow" — същата проверка с най-широката и най-тясната свещ. */
+    val modes: Map<String, ModeEval>? = null,
 )
 
 @Serializable
@@ -58,6 +79,8 @@ data class Catalog(
     /** Инструмент → графика → [начало, край] на историята в теста — за това колко често дава сигнал. */
     val history: Map<String, Map<String, List<Long>>> = emptyMap(),
     val approved: List<String> = emptyList(),
+    /** Седмичната корелация на резултата между одобрените: ["id|двойка", "id|двойка", корелация] — само от 0.3 нагоре. */
+    val corr: List<JsonArray> = emptyList(),
     val entries: List<CatalogEntry> = emptyList(),
     /** Проверката „от теста насам“ ("id|двойка" → сделките след теста). Не е във файла на каталога — смята се в телефона (Forward). */
     @Transient val forward: Map<String, Forward.Stats> = emptyMap(),
@@ -79,15 +102,43 @@ data class Catalog(
         selected.mapNotNull { key -> key.split('|').takeIf { it.size == 2 && byId.containsKey(it[0]) }?.let { it[0] to it[1] } }
             .groupBy({ it.first }, { it.second }).mapValues { (_, v) -> v.distinct().sorted() }
 
-    /** Общото разпределение от всички тествани комбинации и шансът на всяка (виж Odds) — смятат се веднъж. */
-    val prior: Odds.Prior by lazy { Odds.prior(this) }
+    /**
+     * Общото разпределение на тестваните комбинации и шансът на всяка (виж Odds) — смятат се веднъж. Кръстосаните двойки имат свое
+     * (crossPrior): разходите им са по-високи, затова всяка група се свива към своето средно.
+     */
+    val prior: Odds.Prior by lazy { Odds.prior(this, cross = false) }
+    val crossPrior: Odds.Prior by lazy { Odds.prior(this, cross = true) }
+    fun priorFor(pair: String): Odds.Prior = if (Crosses.isCross(pair)) crossPrior else prior
+    /** Колко комбинации са тествани общо (с поне Odds.MIN_TRADES сделки, без двойниците). */
+    val tested: Int get() = prior.tested + crossPrior.tested
     private val chances: Map<String, Odds.Chance> by lazy {
         entries.flatMap { e ->
             e.pairs.mapNotNull { p ->
-                "${e.id}|${p.pair}".let { key -> Odds.chance(p, prior, forward[key], backSample(key), e.provisional, costR(p))?.let { key to it } }
+                "${e.id}|${p.pair}".let { key -> Odds.chance(p, priorFor(p.pair), forward[key], backSample(key), e.provisional, costR(p))?.let { key to it } }
             }
         }.toMap()
     }
+
+    /** Корелациите от каталога в двете посоки. */
+    private val corrMap: Map<String, Map<String, Double>> by lazy {
+        val out = HashMap<String, HashMap<String, Double>>()
+        for (row in corr) {
+            if (row.size < 3) continue
+            val a = row[0].jsonPrimitive.content
+            val b = row[1].jsonPrimitive.content
+            val r = row[2].jsonPrimitive.doubleOrNull ?: continue
+            out.getOrPut(a) { HashMap() }[b] = r
+            out.getOrPut(b) { HashMap() }[a] = r
+        }
+        out
+    }
+    /** Седмичната корелация в теста (null — под 0.3 или няма оценка). */
+    fun corrOf(a: String, b: String): Double? = corrMap[a]?.get(b)
+
+    /** Най-сходната от among (корелация поне Odds.CORR): с нея двете са по-скоро един залог — null, ако няма такава. */
+    fun similar(key: String, among: Collection<String>): Pair<String, Double>? =
+        among.filter { it != key }.mapNotNull { o -> corrOf(key, o)?.takeIf { it >= Odds.CORR }?.let { o to it } }.maxByOrNull { it.second }
+
     fun chance(key: String): Odds.Chance? = chances[key]
 
     /** Същият каталог с проверката занапред от телефона (само ако е за същия край на теста). */
@@ -220,19 +271,38 @@ data class Catalog(
      * предварителните — правилата им са добавени или преработени след разглеждане на историята — само след потвърждение
      * от сделките след теста). Подредени са по очаквания резултат на месец: вероятният резултат на сделка × колко често дава сигнал.
      * Така идват повече сигнали от по-доходните. Най-много Odds.PER_PAIR на инструмент в дневната и толкова в суинг търговията
-     * (за да не зависи всичко от един пазар, напр. само от златото) и Odds.MAX общо.
+     * (за да не зависи всичко от един пазар, напр. само от златото) и Odds.MAX общо. Като портфейл: не влиза комбинация, чийто
+     * седмичен резултат в теста върви с вече избрана (корелация поне Odds.CORR) — двете са по-скоро един залог, не два.
      */
-    fun recommended(style: String = "all"): List<String> {
+    fun recommended(style: String = "all"): List<String> = pick(style).keys
+
+    /**
+     * Защо силна комбинация (eligible) не влезе в препоръката — както я прескочи подборът: SIMILAR — седмичният ѝ резултат върви с вече
+     * избраната other (корелация corr; казва се първо — тя е същият залог, дори да има място); SLOTS — вече има Odds.PER_PAIR на инструмента
+     * в стила ѝ (носят повече на месец); MAX — вече са Odds.MAX.
+     */
+    data class Skip(val kind: String, val other: String? = null, val corr: Double? = null) {
+        companion object { const val SLOTS = "slots"; const val SIMILAR = "similar"; const val MAX = "max" }
+    }
+
+    /** Препоръката (keys — както recommended) и защо всяка от другите силни (eligible) остана извън нея (skipped). */
+    data class Pick(val keys: List<String>, val skipped: Map<String, Skip>)
+
+    /** Подборът на препоръката (виж recommended), с причината за всяка прескочена. */
+    fun pick(style: String = "all"): Pick {
         val slots = HashMap<String, Int>()
         val out = ArrayList<String>()
+        val skipped = LinkedHashMap<String, Skip>()
         for (key in ranked(style).filter(::eligible).sortedByDescending { monthlyR(it) ?: 0.0 }) {
-            if (out.size >= Odds.MAX) break
+            if (out.size >= Odds.MAX) { skipped[key] = Skip(Skip.MAX); continue }
+            val twin = similar(key, out)
+            if (twin != null) { skipped[key] = Skip(Skip.SIMILAR, twin.first, twin.second); continue }
             val slot = key.substringAfter('|') + ":" + (byId[key.substringBefore('|')]?.style ?: "day")
-            if ((slots[slot] ?: 0) >= Odds.PER_PAIR) continue
+            if ((slots[slot] ?: 0) >= Odds.PER_PAIR) { skipped[key] = Skip(Skip.SLOTS); continue }
             slots[slot] = (slots[slot] ?: 0) + 1
             out.add(key)
         }
-        return out
+        return Pick(out, skipped)
     }
 
     /** По подразбиране — препоръчаните (ако за стила няма — най-вероятните 5), за да не залива със сигнали. */

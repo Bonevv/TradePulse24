@@ -73,7 +73,7 @@ internal fun BrokerSection(state: UiState, vm: MainViewModel) {
             "(напр. 7). Тестът смята с двоен спред от модела. Ако твоите спред + комисиона са над него, разликата се маха от всяка сделка и шансът пада; " +
             "ако са под — нищо не се мени. Празно — както в теста.")
         val quotes = state.prices.quotes
-        for (inst in Instruments.CORE) {
+        for (inst in Instruments.SIGNALS) {
             val cost = s.broker[inst.key] ?: BrokerCost()
             BrokerRow(inst.name, cost, BrokerCosts.line(inst.key, cost) { quotes[it]?.price }, BrokerCosts.MODEL[inst.key]) { c ->
                 set { it.copy(broker = if (c.set) it.broker + (inst.key to c) else it.broker - inst.key) }

@@ -19,6 +19,45 @@ data class Order(
 @Serializable
 data class Part(val w: Double = 1.0, val tp: Double? = null, val px: Double? = null, val at: Long? = null)
 
+/**
+ * Версия 10 — как стратегията управлява сделката (от двигателя, по същите правила като теста; нищо ново не се добавя).
+ * stop: fixed — не се мести; tp1 — на входа след Цел 1; be — на входа, когато цената стигне ниво (beR × риска, beAtr в цена или beMid от пътя до Цел 1;
+ * beClose — при затваряне на свещ); trail — плъзгащ на trailR × риска от най-добрата цена; line — следва линия (lineBuy/lineSell); rule — мести се по правило (rule).
+ * parts — [тежест, цел в R или null]; tpRule — целите се местят; exitsBuy/exitsSell — изход при затваряне на свещ (за покупка/продажба);
+ * closeAt — затваря до този час (минути след полунощ по София); maxBars — най-много толкова свещи; deadline — най-късният изход на отворената сделка;
+ * reverse — обратният сигнал затваря сделката и отваря обратната; bar — графиката („1 час“).
+ */
+@Serializable
+data class Manage(
+    val stop: String = "fixed",
+    @SerialName("after_first") val afterFirst: Boolean = false,
+    @SerialName("be_r") val beR: Double? = null,
+    @SerialName("be_atr") val beAtr: Double? = null,
+    @SerialName("be_mid") val beMid: Double? = null,
+    @SerialName("be_offset") val beOffset: Double? = null,
+    @SerialName("be_close") val beClose: Boolean = false,
+    @SerialName("trail_r") val trailR: Double? = null,
+    @SerialName("line_buy") val lineBuy: String? = null,
+    @SerialName("line_sell") val lineSell: String? = null,
+    val rule: String? = null,
+    val parts: List<List<Double?>> = emptyList(),
+    @SerialName("tp_rule") val tpRule: String? = null,
+    @SerialName("exits_buy") val exitsBuy: List<String> = emptyList(),
+    @SerialName("exits_sell") val exitsSell: List<String> = emptyList(),
+    @SerialName("close_at") val closeAt: Int? = null,
+    @SerialName("max_bars") val maxBars: Int? = null,
+    val deadline: Long? = null,
+    val reverse: Boolean = false,
+    val bar: String = "",
+) {
+    /** Стопът не се мести никога (без стоп на входа, плъзгане, линия или правило). */
+    val fixedStop: Boolean get() = stop == "fixed"
+    /** Целите в R по частите (null — без фиксирана цел за тази част). */
+    val targetsR: List<Double?> get() = parts.map { it.getOrNull(1) }
+    fun exits(dir: Int): List<String> = if (dir < 0) exitsSell else exitsBuy
+    fun line(dir: Int): String? = if (dir < 0) lineSell else lineBuy
+}
+
 @Serializable
 data class Signal(
     val id: String,
@@ -48,6 +87,7 @@ data class Signal(
     val r: Double? = null,
     val short: String = "",
     @SerialName("exit_rules") val exitRules: List<String> = emptyList(),
+    val manage: Manage? = null,
 ) {
     val current: Boolean get() = status == "pending" || status == "open"
     /** Посоката на сделката или на първата поръчка. При две противоположни поръчки — 0. */

@@ -49,8 +49,11 @@ import bg.tradepulse24.app.Secrets
 import bg.tradepulse24.engine.Backward
 import bg.tradepulse24.engine.Catalog
 import bg.tradepulse24.engine.CatalogEntry
+import bg.tradepulse24.engine.Crosses
 import bg.tradepulse24.engine.Forward
+import bg.tradepulse24.engine.Guide
 import bg.tradepulse24.engine.Instruments
+import bg.tradepulse24.engine.Management
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.Odds
 import bg.tradepulse24.engine.PairEval
@@ -105,7 +108,9 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
     var pair by rememberSaveable { mutableStateOf("") }
     val style = state.settings.tradeStyle
     val ranked = remember(catalog, style) { catalog.ranked(style) }
-    val recommended = remember(catalog, style) { catalog.recommended(style) }
+    // Препоръката и защо силните извън нея са прескочени — от самия подбор.
+    val pick = remember(catalog, style) { catalog.pick(style) }
+    val recommended = pick.keys
     val approved = remember(catalog) { catalog.approved.toSet() }
     // „Само одобрени“ — без двойниците (различни имена, еднакви сделки), както в сравнението.
     val unique = remember(catalog) { catalog.ranked().toSet() }
@@ -128,14 +133,14 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(pair.isEmpty(), { pair = "" }, label = { Text("Всички") })
-                    for (i in Instruments.CORE) FilterChip(pair == i.key, { pair = if (pair == i.key) "" else i.key }, label = { Text(i.name) })
+                    for (i in Instruments.SIGNALS) FilterChip(pair == i.key, { pair = if (pair == i.key) "" else i.key }, label = { Text(i.name) })
                 }
                 Hint("Показани: ${shown.size}" + if (onlyApproved) " · от най-вероятно печелившата" else "")
             }
         }
         items(shown, key = { it.key }) { r ->
             val chance = catalog.chance(r.key)?.takeIf { r.key in approved }
-            val why = chance?.let { whyNot(r.key, r.entry, it.edge, r.key in ranked, recommended, catalog) }
+            val why = chance?.let { whyNot(r.key, r.entry, it.edge, r.key in ranked, pick, catalog) }
             StrategyCard(r, chance, why, r.key in recSet, r.key in state.selection, r.key in approved, catalog) { vm.toggle(r.key) }
         }
     }
@@ -154,9 +159,9 @@ private fun spread(keys: Collection<String>, catalog: Catalog): String {
     return if (keys.size >= 4 && byPair.size > 1 && top.value * 2 > keys.size) "$base · ${top.value} на ${pairNoBreak(top.key)}" else base
 }
 
-/** Защо силна комбинация (поне Odds.GOOD) не е в препоръката — същите правила като Catalog.recommended. */
-private fun whyNot(key: String, entry: CatalogEntry, edge: Double, ranked: Boolean, recommended: List<String>, catalog: Catalog): String? {
-    if (edge < Odds.GOOD || key in recommended) return null
+/** Защо силна комбинация (поне Odds.GOOD) не е в препоръката: какво я спира (Catalog.blocker) или защо подборът я прескочи (Catalog.pick). */
+private fun whyNot(key: String, entry: CatalogEntry, edge: Double, ranked: Boolean, pick: Catalog.Pick, catalog: Catalog): String? {
+    if (edge < Odds.GOOD || key in pick.keys) return null
     if (!ranked) return "Еднакви сделки с друга комбинация — в сравнението се брои веднъж."
     if (catalog.forwardState(key) == Forward.State.WEAKER) return "Не е в препоръката: след теста печели ясно по-малко от очакваното."
     if (entry.provisional && !catalog.confirmed(key)) {
@@ -165,12 +170,18 @@ private fun whyNot(key: String, entry: CatalogEntry, edge: Double, ranked: Boole
         else "Не е в препоръката: предварителна — влиза, когато извън теста (назад и след него) има поне ${Forward.CONFIRM} сделки и общо е на плюс (засега ${o?.n ?: 0})."
     }
     catalog.share(key)?.let { if (it < TradeHours.MIN_SHARE) return "Не е в препоръката: в часовете ти (${catalog.tradeHours.label}) идват само ${(it * 100).toInt()}% от сигналите ѝ." }
-    val pair = key.substringAfter('|')
-    val swing = entry.style == "swing"
-    if (recommended.count { it.substringAfter('|') == pair && (catalog.entry(it.substringBefore('|'))?.style == "swing") == swing } >= Odds.PER_PAIR)
-        return "Не е в препоръката: вече има ${Odds.PER_PAIR} ${if (swing) "суинг" else "дневни"} на ${pairNoBreak(pair)}, които носят повече на месец."
-    if (recommended.size >= Odds.MAX) return "Не е в препоръката: вече има ${Odds.MAX}, които носят повече на месец."
-    return null
+    val skip = pick.skipped[key] ?: return null
+    return when (skip.kind) {
+        Catalog.Skip.SIMILAR -> {
+            val other = skip.other.orEmpty()
+            val name = catalog.entry(other.substringBefore('|'))?.name ?: other.substringBefore('|')
+            "Не е в препоръката: седмичният ѝ резултат в теста върви с „$name · ${pairNoBreak(other.substringAfter('|'))}“ (корелация ${Guide.num(skip.corr ?: 0.0, 2)}) — " +
+                "двете са по-скоро един залог. В препоръката е тази, която носи повече на месец."
+        }
+        Catalog.Skip.SLOTS -> "Не е в препоръката: вече има ${Odds.PER_PAIR} ${if (entry.style == "swing") "суинг" else "дневни"} на " +
+            "${pairNoBreak(key.substringAfter('|'))}, които носят повече на месец."
+        else -> "Не е в препоръката: вече има ${Odds.MAX}, които носят повече на месец."
+    }
 }
 
 /** Топ 15 и всички одобрени — само за сведение: в тях има предварителни и слаби, затова не се избират с едно докосване. */
@@ -199,7 +210,7 @@ private fun ComparePanel(state: UiState, vm: MainViewModel, catalog: Catalog, st
             Text("🏆 Коя е по-вероятно да печели", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
             Why("Как се смята вероятността", explain(catalog, top), best?.let { (key, c) -> example(catalog, key, c) } ?: "")
         }
-        Hint("Всяка одобрена комбинация е сравнена с всички ${catalog.prior.tested} тествани — с по-високите разходи и с поправка за късмета. Статистика от минали данни, не прогноза.")
+        Hint("Всяка одобрена комбинация е сравнена с всички ${catalog.tested} тествани — с по-високите разходи и с поправка за късмета. Статистика от минали данни, не прогноза.")
         Spacer(Modifier.height(6.dp))
         StylePicker(style) { vm.setStyle(it) }
         val choose: @Composable () -> Unit = {
@@ -378,10 +389,11 @@ private fun backWhy() = listOf(
 /** Обяснението зад „?“ — с числата от каталога, без твърдения, които данните не показват. */
 private fun explain(catalog: Catalog, top: List<String>): String {
     val parts = mutableListOf(
-        "Всяка одобрена комбинация (стратегия + инструмент) е сравнена с всички ${catalog.prior.tested} тествани. Резултатът се мери след по-високите разходи " +
+        "Всяка одобрена комбинация (стратегия + инструмент) е сравнена с всички ${catalog.tested} тествани. Резултатът се мери след по-високите разходи " +
             "от теста (двоен спред, приплъзване, суап) и спрямо разсейването на сделките ѝ — така честно се сравняват стратегии с малки и с големи печалби на сделка.",
         "Поправка за късмета: при над хиляда теста някои излизат добре случайно. Затова резултатът на всяка се „свива“ към средното за всички — " +
-            "толкова повече, колкото по-малко сделки има.",
+            "толкова повече, колкото по-малко сделки има. Кръстосаните двойки (EUR/JPY и др.) се свиват към своето средно (${catalog.crossPrior.tested} тествани): " +
+            "разходите им са по-високи, а цените им са сметнати от основните — затова и минават проверката три пъти (със средната, най-широката и най-тясната възможна свещ).",
         "„% да е печеливша“ — колко вероятно е истинският ѝ резултат да е над нулата. „% за плюс след ${Odds.TRADES} сделки“ — колко вероятно е сборът " +
             "от следващите ${Odds.TRADES} сделки да е на плюс. Второто е по-близо до 50%: и печелившата стратегия има губещи серии.",
         "„Одобрена“ значи, че е минала честния тест: печели повече от случайни входове със същия дял покупки (z ≥ 1,65), печели и в първия, и в последния " +
@@ -391,7 +403,8 @@ private fun explain(catalog: Catalog, top: List<String>): String {
         "Сделките извън теста — назад (по-стара история) и след края му — се добавят към шанса. Ако комбинация след теста печели ясно по-малко от очакваното, излиза от препоръката.",
         "Препоръката е подредена по очаквания резултат на месец: очакваният R на сделка (след поправката) по колко сделки дава на месец" +
             (if (catalog.tradeHours.all) "" else " в часовете ти") + ". Влизат само тези с поне ${chancePct(Odds.GOOD)}, до ${Odds.PER_PAIR} на инструмент " +
-            "в дневната и ${Odds.PER_PAIR} в суинг търговията и до ${Odds.MAX} общо.",
+            "в дневната и ${Odds.PER_PAIR} в суинг търговията и до ${Odds.MAX} общо. Като портфейл: не влиза комбинация, чийто седмичен резултат в теста върви с вече " +
+            "избрана (корелация поне ${Guide.num(Odds.CORR, 1)}) — двете са по-скоро един залог в двоен размер, а не два различни.",
         "Разходите при твоя брокер (Настройки → Моят брокер и часове): ако спредът и комисионата ти са над двойния спред от теста, разликата се маха от всяка сделка — " +
             "шансът пада. По-ниските не го вдигат: тестът остава по-строгият.",
     )
@@ -512,6 +525,19 @@ private fun StrategyCard(r: Row3, chance: Odds.Chance?, whyNot: String?, recomme
             e.short?.let { Line("Продажби", "${it.trades} · ${signed(it.avgR)}R") }
             if (e.years.isNotEmpty()) Hint("По години в теста: " + e.years.joinToString(" · ") { y -> "${y.getOrNull(0)?.toInt() ?: "?"}: ${signed(y.getOrNull(2))}R" })
             if (e.reason.isNotBlank()) Hint(e.reason, if (approved) Muted else Warn)
+            Crosses.recipe(e.pair)?.let { recipe ->
+                fun mode(name: String, m: bg.tradepulse24.engine.ModeEval?) = m?.let { "$name ${signed(it.avgR)}R — ${if (it.allowed) "минава" else "не минава"}" }
+                val modes = listOfNotNull(mode("с най-широката", e.modes?.get("wide")), mode("с най-тясната", e.modes?.get("narrow")))
+                Hint("Кръстосана двойка: цените ѝ са сметнати от $recipe — върхът и дъното на свещите са приблизителни, затова нивата може да са " +
+                    "с няколко пипса различни от графиката при брокера." + (if (modes.isNotEmpty()) " Проверката и с другите възможни свещи: ${modes.joinToString("; ")}." else ""))
+            }
+            e.be1?.let { d ->
+                Hint("Ако местиш стопа на входа, когато цената стигне +1R: ${signed(d)}R на сделка в теста (при стрес) — " + when {
+                    d < -Management.BE_SAME -> "по-лошо; стратегията печели, като държи стопа на място."
+                    d > Management.BE_SAME -> "малко по-добре, но не е част от проверената стратегия (сравнение по същата история)."
+                    else -> "практически същото."
+                })
+            }
             if (r.entry.short.isNotBlank()) Text(r.entry.short, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
             if (r.entry.rules.isNotEmpty()) { Text("Вход:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)); r.entry.rules.forEach { Hint("• $it", MaterialTheme.colorScheme.onSurfaceVariant) } }
             if (r.entry.exitRules.isNotEmpty()) { Text("Изход:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)); r.entry.exitRules.forEach { Hint("• $it", MaterialTheme.colorScheme.onSurfaceVariant) } }

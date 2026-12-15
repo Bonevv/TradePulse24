@@ -14,7 +14,7 @@
       cancel: num(od.cancel), activate_after: num(od.activate_after) };
   }
 
-  function compact(sig, strat) {
+  function compact(sig, strat, manage) {
     const parts = (sig.parts || []).map((p) => ({ w: p.w, tp: num(p.tp), px: num(p.px), at: num(p.closed_at) }));
     return {
       id: sig.id, strategy: sig.strategy, strategy_name: sig.strategy_name, pair: sig.pair, pair_name: sig.pair_name,
@@ -23,7 +23,7 @@
       orders: (sig.orders || []).map(order), why: sig.why || "",
       dir: num(sig.dir), fill_price: num(sig.fill_price), fill_time: num(sig.fill_time), stop: num(sig.stop), stop0: num(sig.stop0),
       tp1: num(sig.tp1), tp2: num(sig.tp2), order_type: sig.order_type || null, parts, r: num(sig.r),
-      short: strat.short || "", exit_rules: strat.exit_rules || [],
+      short: strat.short || "", exit_rules: strat.exit_rules || [], manage: manage || null,
     };
   }
 
@@ -55,7 +55,7 @@
       if (!pairs.length) continue;
       try {
         const res = engine.trades(strat, tf, pairs);
-        for (const sig of engine.signals(strat, tf, res.trades)) signals.push(compact(sig, strat));
+        for (const sig of engine.signals(strat, tf, res.trades)) signals.push(compact(sig, strat, FX.manageFor ? FX.manageFor(sig, strat, tf, engine.get(sig.pair, tf)) : null));
         for (const pair of pairs) { const h = holds(item.id, pair, res.trades); if (h) held.push(h); }
       } catch (error) {
         errors.push(item.id + ": " + (error && error.message ? error.message : String(error)));
@@ -309,6 +309,7 @@
   };
 
   TP.info = function () {
-    return JSON.stringify({ release: FX.RELEASE, strategies: Object.keys(strategies).length, pairs: FX.PAIR_KEYS });
+    return JSON.stringify({ release: FX.RELEASE, strategies: Object.keys(strategies).length, pairs: FX.PAIR_KEYS,
+      crosses: Object.fromEntries(FX.CROSS_KEYS.map((p) => [p, FX.PAIRS[p].legs])) });
   };
 })(self.FX);

@@ -200,6 +200,8 @@
     return `${opText(c.a)} ${VERB[c.op]} ${opText(c.b)}`;
   }
   FX.condText = condText;
+  FX.opText = opText;
+  FX.mirrorOperand = mirrorOperand;
 
   function stopText(st) {
     if (!st || st.type === "atr") return `Стоп: ${(st && st.mult) || 1.5} × ATR(${(st && st.n) || 14}) от входа.`;

@@ -47,10 +47,12 @@ import bg.tradepulse24.engine.AssetKind
 import bg.tradepulse24.engine.Chance
 import bg.tradepulse24.engine.ContractSpec
 import bg.tradepulse24.engine.Coach
+import bg.tradepulse24.engine.Crosses
 import bg.tradepulse24.engine.Impact
 import bg.tradepulse24.engine.Instrument
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.Levels
+import bg.tradepulse24.engine.Management
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.MyTrade
 import bg.tradepulse24.engine.MyNews
@@ -117,7 +119,7 @@ internal fun rTarget(entry: Double, stop: Double, dir: Int, k: Double): Double =
 
 private val R_TARGETS = listOf(1.0, 1.5, 2.0, 3.0)
 
-/** Инструментите без сигнали — само за твои сделки и калкулатора: кръстосаните двойки и среброто, индексите и петролът. */
+/** Извън основните осем — за твои сделки и калкулатора: кръстосаните двойки (шест от тях — и за сигнали, по цена от основните), среброто, индексите и петролът. */
 private val OTHERS = Instruments.ALL.filter { !it.core }
 private val OTHER_GROUPS = listOf(
     "Двойки и сребро" to OTHERS.filter { it.kind == AssetKind.FX || it.kind == AssetKind.METAL },
@@ -554,6 +556,8 @@ fun ManualTradeForm(state: UiState, vm: MainViewModel, account: String? = null, 
                 }
                 if (inst != null && cfd) Hint("${if (inst.title.contains(inst.name)) inst.title else "${inst.title} (${inst.name})"} е без сигнали — само за твои сделки и за лота. Цената идва само от OANDA и е малко различна от тази при брокера; " +
                     "сделката не я затварям сам — напомням при стопа и целите.", Muted)
+                else if (inst?.synthetic == true) Hint("Сигнали за ${inst.name} идват само от стратегия по нея, която следиш. В тях цената ѝ е сметната от ${Crosses.recipe(inst.key)} " +
+                    "и може да е с няколко пипса различна от тази при брокера. За твоята сделка истинската ѝ цена се тегли 24 часа след избора (и докато сделката е отворена).", Muted)
                 else if (inst?.core == false) Hint("${inst.name} е без сигнали — само за твои сделки и за лота. Цената ${if (inst.metal) "му" else "ѝ"} се тегли 24 часа след избора (и докато сделката е отворена).", Muted)
                 if (inst != null && cfd) ContractBlock(inst, size, specCur, spec, state.accounts.active.size > 1, { size = it }, { specCur = it })
                 if (pair.isEmpty()) Hint("Избери инструмента.", Info)
@@ -826,6 +830,14 @@ fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
                     TradeGuide.Act.NONE -> {}
                 }
             }
+        }
+        // Как я управлява стратегията (Версия 10): при „Следвай стратегията“ и „Стоп по стратегията“ — по нивата на модела, с текущия стоп.
+        if (signal != null && !t.noSignal && (t.follow || t.stopFollow) && signal.status == "open") {
+            val manage = remember(signal, state.now / 60) {
+                Management.lines(signal, Management.levels(signal), state.now, vm.catalog.eval(signal.strategy, signal.pair)?.be1)
+                    .filter { t.follow || it.icon == "🛡" || it.icon == "💡" }
+            }
+            ManageBlock(manage, if (t.follow) "🧭 Как я управлява стратегията" else "🧭 Стопът по стратегията (целите са твои)")
         }
         // Следващата важна новина (до 12 ч.), ако не е вече в указанието горе.
         Impact.relevant(t.pair, state.calendar.events).filter { !it.tentative && it.time in state.now..(state.now + 12 * 3600) }.minByOrNull { it.time }

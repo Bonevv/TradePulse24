@@ -39,10 +39,23 @@ class PriceStore(private val root: File, private val seed: (String) -> String? =
         return f.readText()
     }
 
-    fun bars(pair: String, tf: String): List<Bar> = Bars.fromJson(text(pair, tf))
+    /** Свещите, както са записани (за обновяването им). */
+    fun raw(pair: String, tf: String): List<Bar> = Bars.fromJson(text(pair, tf))
+
+    /**
+     * Свещите за следене и графики. Кръстосана двойка със сигнали — сметната от основните (Crosses); истинските ѝ свещи (теглят се,
+     * докато имаш своя сделка с нея) — ако стигат поне до същото време.
+     */
+    fun bars(pair: String, tf: String): List<Bar> {
+        val legs = Crosses.LEGS[pair] ?: return raw(pair, tf)
+        val synth = Crosses.bars(pair, raw(legs[0].first, tf), raw(legs[1].first, tf))
+        val f = file(pair, tf)
+        val own = if (f.exists()) Bars.fromJson(f.readText()) else emptyList()
+        return if (own.isNotEmpty() && (synth.isEmpty() || own.last().time >= synth.last().time)) own else synth
+    }
 
     /** Има ли вече свещи за инструмента (без да се създава празен файл) — за кръстосаните двойки, теглени само при нужда. */
-    fun has(pair: String, tf: String): Boolean = file(pair, tf).exists() || Instruments.get(pair)?.core == true
+    fun has(pair: String, tf: String): Boolean = file(pair, tf).exists() || Instruments.get(pair)?.core == true || Crosses.isCross(pair)
 
     fun save(pair: String, tf: String, bars: List<Bar>) {
         val digits = Instruments.get(pair)?.digits ?: 5

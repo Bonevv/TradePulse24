@@ -47,14 +47,27 @@ object Entry {
 
     private val CLOSE = Regex("""затваря[^.]*?\b(\d{1,2}):00""", RegexOption.IGNORE_CASE)
 
-    /** Часът (по София), до който стратегията затваря сделката, ако го има в правилата. */
-    fun closeHour(signal: Signal): Int? = signal.exitRules.firstNotNullOfOrNull { CLOSE.find(it)?.groupValues?.get(1)?.toIntOrNull() }?.takeIf { it in 0..23 }
+    /**
+     * До кога (минути след полунощ по София) стратегията държи дневната сделка. От Версия 10 — точно от двигателя (Signal.manage):
+     * собственият час на стратегията или краят на свещта, която започва в 22:00; суинг вариантите нямат час, дори ако в правилата пише
+     * „при дневна графика: затваряне до 22:00“. Без описание (стари записи) — по правилата.
+     */
+    fun closeAt(signal: Signal): Int? {
+        signal.manage?.let { m -> return m.closeAt?.takeIf { it in 0 until 24 * 60 } }
+        return signal.exitRules.firstNotNullOfOrNull { CLOSE.find(it)?.groupValues?.get(1)?.toIntOrNull() }?.takeIf { it in 0..23 }?.let { it * 60 }
+    }
+
+    /** Часът на затваряне (без минутите) или null. */
+    fun closeHour(signal: Signal): Int? = closeAt(signal)?.let { it / 60 }
+
+    /** „22:00“, „23:00“ — до кога се държи дневната сделка, или null. */
+    fun closeLabel(signal: Signal): String? = closeAt(signal)?.let { "%02d:%02d".format(it / 60, it % 60) }
 
     /** Минути до часа на затваряне днес (по София) или null. */
     fun minutesLeft(signal: Signal, now: Long): Int? {
-        val hour = closeHour(signal) ?: return null
+        val at = closeAt(signal) ?: return null
         val local = MarketTime.sofia(now)
-        val close = local.withHour(hour).withMinute(0).withSecond(0).withNano(0)
+        val close = local.withHour(at / 60).withMinute(at % 60).withSecond(0).withNano(0)
         if (signal.fillTime != null && MarketTime.sofia(signal.fillTime).toLocalDate() != local.toLocalDate()) return null
         val left = (close.toEpochSecond() - now) / 60
         return left.toInt()

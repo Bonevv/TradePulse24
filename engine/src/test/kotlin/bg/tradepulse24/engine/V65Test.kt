@@ -143,12 +143,14 @@ class V65Test {
         val dir = Files.createTempDirectory("store").toFile()
         val store = PriceStore(dir) { null }
         assertTrue(store.has("EURUSD", Bars.M15))
-        assertFalse(store.has("EURCHF", Bars.M15))
-        assertEquals(Instruments.CORE.map { it.key }.toSet(), store.coverage().keys)
-        assertFalse("проверката не създава файл", store.has("EURCHF", Bars.M15))
-        store.save("EURCHF", Bars.M15, listOf(doubleArrayOf(900.0, 0.94, 0.941, 0.939, 0.9405)))
+        // Версия 10: шестте кръстосани със сигнали (EUR/CHF…) се смятат от основните — винаги ги има; другите — само теглените.
         assertTrue(store.has("EURCHF", Bars.M15))
-        assertTrue("EURCHF" in store.coverage().keys)
+        assertFalse(store.has("EURCAD", Bars.M15))
+        assertEquals((Instruments.CORE + Instruments.ALL.filter { it.synthetic }).map { it.key }.toSet(), store.coverage().keys)
+        assertFalse("проверката не създава файл", store.has("EURCAD", Bars.M15))
+        store.save("EURCAD", Bars.M15, listOf(doubleArrayOf(900.0, 1.47, 1.471, 1.469, 1.4705)))
+        assertTrue(store.has("EURCAD", Bars.M15))
+        assertTrue("EURCAD" in store.coverage().keys)
         dir.deleteRecursively()
     }
 

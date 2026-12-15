@@ -104,22 +104,41 @@ object Backward {
             if (entry.tf !in TFS || until(catalog, parts[1]) == null) null else parts[1] to parts[0]
         }.groupBy({ it.first }, { it.second }).mapValues { (_, v) -> v.distinct().sorted() }.toSortedMap()
 
+    /**
+     * Старата история на инструмента. Кръстосаната се смята от основните (Crosses): готова е, когато са готови и двете,
+     * и започва от по-късното им начало.
+     */
+    fun past(book: BackBook, pair: String): PastPair? {
+        val legs = Crosses.LEGS[pair] ?: return book.pairs[pair]
+        val ps = legs.map { book.pairs[it.first] ?: return null }
+        return PastPair(until = ps.minOf { it.until }, earliest = if (ps.any { it.earliest == 0L }) 0 else ps.maxOf { it.earliest }, done = ps.all { it.done },
+            sources = ps.flatMap { it.sources }.distinct(), error = ps.map { it.error }.firstOrNull { it.isNotBlank() } ?: "")
+    }
+
+    /** Инструментите, чиято стара история се тегли за списъка (за кръстосаните — основните им), с броя стратегии, които я чакат. */
+    fun downloads(pool: Map<String, List<String>>): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        for ((pair, ids) in pool) for (p in Crosses.sources(listOf(pair))) out[p] = (out[p] ?: 0) + ids.size
+        return out
+    }
+
     /** За този каталог: друго начало на теста за инструмента — свещите му отначало; друг каталог — сделките отначало; друга версия — само нейните. */
     fun forCatalog(book: BackBook, catalog: Catalog): BackBook {
         val pairs = book.pairs.filter { (pair, p) -> p.until == until(catalog, pair) }
         if (book.since != catalog.dataEnd) return BackBook(since = catalog.dataEnd, pairs = pairs)
-        val combos = book.combos.filter { (key, b) -> catalog.entry(key.substringBefore('|'))?.version == b.version && key.substringAfter('|') in pairs }
+        val combos = book.combos.filter { (key, b) -> catalog.entry(key.substringBefore('|'))?.version == b.version &&
+            Crosses.sources(listOf(key.substringAfter('|'))).all { it in pairs } }
         return if (combos.size == book.combos.size && pairs.size == book.pairs.size) book else book.copy(combos = combos, pairs = pairs)
     }
 
     /** Комбинациите от списъка, чиято история е изтеглена, а сделките още не са сметнати. */
     fun todo(book: BackBook, pool: Map<String, List<String>>): List<String> =
-        pool.flatMap { (pair, ids) -> if (book.pairs[pair]?.done == true && book.pairs[pair]!!.earliest > 0) ids.map { "$it|$pair" } else emptyList() }
+        pool.flatMap { (pair, ids) -> past(book, pair)?.takeIf { it.done && it.earliest > 0 }?.let { ids.map { id -> "$id|$pair" } } ?: emptyList() }
             .filter { it !in book.combos }
 
     /** Всичко от списъка е готово (изтеглено и сметнато). */
     fun complete(book: BackBook, pool: Map<String, List<String>>): Boolean =
-        pool.isNotEmpty() && pool.keys.all { book.pairs[it]?.done == true } && todo(book, pool).isEmpty()
+        pool.isNotEmpty() && pool.keys.all { past(book, it)?.done == true } && todo(book, pool).isEmpty()
 
     fun merge(book: BackBook, run: BackRun, catalog: Catalog): BackBook {
         val combos = book.combos.toMutableMap()
@@ -154,14 +173,14 @@ object Backward {
     }
 
     fun status(book: BackBook, pool: Map<String, List<String>>): Status {
-        val ready = pool.keys.filter { book.pairs[it]?.done == true }
-        val empty = ready.count { (book.pairs[it]?.earliest ?: 0) == 0L }
-        val live = pool.filterKeys { book.pairs[it]?.let { p -> p.done && p.earliest == 0L } != true }
+        val ready = pool.keys.filter { past(book, it)?.done == true }
+        val empty = ready.count { (past(book, it)?.earliest ?: 0) == 0L }
+        val live = pool.filterKeys { past(book, it)?.let { p -> p.done && p.earliest == 0L } != true }
         val total = live.values.sumOf { it.size }
         val done = live.entries.sumOf { (pair, ids) -> ids.count { "$it|$pair" in book.combos } }
-        val starts = pool.keys.mapNotNull { book.pairs[it]?.earliest?.takeIf { e -> e > 0 } }
-        val until = pool.keys.mapNotNull { book.pairs[it]?.until }.minOrNull() ?: 0
-        val errors = (book.errors + pool.keys.mapNotNull { book.pairs[it]?.error }).filter { it.isNotBlank() }.distinct().take(3)
+        val starts = pool.keys.mapNotNull { past(book, it)?.earliest?.takeIf { e -> e > 0 } }
+        val until = pool.keys.mapNotNull { past(book, it)?.until }.minOrNull() ?: 0
+        val errors = (book.errors + pool.keys.mapNotNull { past(book, it)?.error }).filter { it.isNotBlank() }.distinct().take(3)
         return Status(pool.size, ready.size, empty, total, done, starts.maxOrNull() ?: 0, until, errors)
     }
 
@@ -207,7 +226,7 @@ object Backward {
                     val older = fetched.bars.filter { it.time < end && it.time + 3600 <= now }
                     p = if (older.isEmpty()) p.copy(exhausted = (p.exhausted + source).distinct(), error = "")
                     else {
-                        store.save(pair, Bars.H1, Bars.merge(store.bars(pair, Bars.H1), older, Bars.H1, inst.digits, Int.MAX_VALUE))
+                        store.save(pair, Bars.H1, Bars.merge(store.raw(pair, Bars.H1), older, Bars.H1, inst.digits, Int.MAX_VALUE))
                         p.copy(earliest = older.minOf { it.time }, sources = (p.sources + name).distinct(), error = "")
                     }
                     progressed = true
@@ -228,7 +247,7 @@ object Backward {
         }
         if (p.done && p.earliest > 0) {
             // Дневните — от часовите (за стратегиите, които гледат и дневната графика).
-            val hours = store.bars(pair, Bars.H1)
+            val hours = store.raw(pair, Bars.H1)
             store.save(pair, Bars.D1, Bars.merge(emptyList(), Bars.daysFromH1(hours, now, 0), Bars.D1, inst.digits, Int.MAX_VALUE))
         }
         return p to used

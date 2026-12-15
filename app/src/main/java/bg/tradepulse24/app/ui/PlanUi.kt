@@ -53,6 +53,7 @@ import bg.tradepulse24.engine.Chance
 import bg.tradepulse24.engine.Entry
 import bg.tradepulse24.engine.Impact
 import bg.tradepulse24.engine.Levels
+import bg.tradepulse24.engine.Management
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.MyOrder
 import bg.tradepulse24.engine.Payoff
@@ -180,6 +181,24 @@ internal fun SegmentBar(items: List<Seg>, selected: String, modifier: Modifier =
     }
 }
 
+/**
+ * Версия 10 — „🧭 Как се управлява“: стопът (фиксиран, на входа при…, плъзгащ, по линия), целите (фиксирани и къде, или без цел),
+ * изходът по правило, часът и срокът — с цените за брокера; 💡 — сравнението от теста „стоп на входа при +1R“.
+ */
+@Composable
+internal fun ManageBlock(lines: List<Management.Line>, title: String = "🧭 Как се управлява сделката") {
+    if (lines.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp).background(Info.copy(alpha = 0.07f), RoundedCornerShape(12.dp))
+        .border(1.dp, Info.copy(alpha = 0.30f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Text(title, color = Info, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        for (l in lines) Row(Modifier.padding(top = 5.dp)) {
+            Text(l.icon, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.width(24.dp))
+            Text(l.text, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f),
+                color = if (l.icon == "💡") MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
 /** Новината по пътя на сделката — цвят по опасността. */
 @Composable
 internal fun NewsAheadLine(n: TradeGuide.NewsAhead, pair: String, now: Long) {
@@ -255,6 +274,11 @@ internal fun SetupCard(su: TradeGuide.Setup, state: UiState, vm: MainViewModel, 
                 }
                 byLevels?.let { NowText(it, MaterialTheme.colorScheme.onSurface) }
             }
+        }
+        // Как се управлява сделката: къде е стопът и кога се мести, целите, изходът и часът — по нивата на модела.
+        if (!skip) {
+            val manage = remember(su, now / 60) { Management.lines(s, Management.levels(s, su.side), now, vm.catalog.eval(s.strategy, s.pair)?.be1) }
+            ManageBlock(manage)
         }
         if (!skip) su.news?.let { NewsAheadLine(it, su.pair, now) }
         // Рисковете сега (новината е на реда горе).

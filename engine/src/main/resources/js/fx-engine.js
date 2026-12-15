@@ -13,7 +13,11 @@
     /** prices: {EURUSD: {M15: [[t,o,h,l,c],...], H1: [...], D1: [...]}, ...}; quotes: {EURUSD: {price, time}} */
     constructor(prices, quotes = {}, opts = {}) {
       this.prices = prices;
-      this.quotes = quotes;
+      // Кръстосаните — винаги от основните (както в честния тест), и свещите, и цената сега.
+      this.quotes = Object.assign({}, quotes);
+      for (const pair of FX.CROSS_KEYS) { delete this.quotes[pair]; const q = FX.synthQuote(pair, quotes); if (q) this.quotes[pair] = q; }
+      /** Свещта на кръстосаните: "mid" (сигналите), "wide" или "narrow" (проверката в каталога). */
+      this.crossMode = opts.crossMode || "mid";
       this.launch = opts.launch || 0;
       this.costs = FX.costs ? FX.costs.normalize(opts.costs) : null;
       this.keepIds = new Set(opts.keepIds || []);
@@ -22,11 +26,22 @@
 
     build(now) {
       this.now = now;
-      const S = (this.series = {});
+      const S = (this.series = {}), done = {};
+      // Първо основните (те са първи в PAIR_KEYS), после кръстосаните от тях — само ако ги има и двете.
       for (const pair of FX.PAIR_KEYS) {
-        const raw = this.prices[pair];
-        if (!raw) continue;
-        const cleaned = { M15: FX.cleanWeekend("M15", raw.M15 || []), H1: FX.cleanWeekend("H1", raw.H1 || []), D1: FX.cleanWeekend("D1", raw.D1 || []) };
+        const legs = FX.PAIRS[pair].legs;
+        let cleaned;
+        if (legs) {
+          const [a, b] = legs.map(([leg]) => done[leg]);
+          if (!a || !b) continue;
+          cleaned = {};
+          for (const tf of ["M15", "H1", "D1"]) cleaned[tf] = FX.synthBars(pair, [a[tf], b[tf]], this.crossMode);
+        } else {
+          const raw = this.prices[pair];
+          if (!raw) continue;
+          cleaned = { M15: FX.cleanWeekend("M15", raw.M15 || []), H1: FX.cleanWeekend("H1", raw.H1 || []), D1: FX.cleanWeekend("D1", raw.D1 || []) };
+        }
+        done[pair] = cleaned;
         cleaned.H4 = FX.dropOpenH4(FX.toH4(cleaned.H1), cleaned.H1);
         const mine = {};
         for (const tf of FX.TF_KEYS) {

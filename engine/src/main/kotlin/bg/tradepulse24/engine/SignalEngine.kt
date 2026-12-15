@@ -20,7 +20,7 @@ class SignalEngine private constructor(private val js: QuickJs, private val thre
 
     companion object {
         val FILES = listOf("fx-core", "fx-costs", "fx-indicators", "fx-series", "fx-backtest", "fx-strategies", "fx-builder", "fx-library",
-            "fx-candidates", "fx-book-candidates", "fx-revisions", "fx-catalog", "fx-new-candidates", "fx-v8-candidates", "fx-evaluation", "fx-entry", "fx-engine",
+            "fx-candidates", "fx-book-candidates", "fx-revisions", "fx-catalog", "fx-new-candidates", "fx-v8-candidates", "fx-evaluation", "fx-entry", "fx-engine", "fx-manage",
             "fx-news", "mobile")
 
         /** QuickJS работи на собствена нишка с голям стек — така дълбоките изчисления не удрят лимита на стека. */
@@ -53,8 +53,12 @@ class SignalEngine private constructor(private val js: QuickJs, private val thre
 
     suspend fun info(): String = withContext(thread) { js.evaluate<String>("TP.info()", "info.js", false) }
 
-    /** {"now":…,"prices":{…},"quotes":{…} — без затварящата скоба; общото начало за run и chart. */
-    private fun prices(now: Long, store: PriceStore, pairs: Set<String>): StringBuilder {
+    /**
+     * {"now":…,"prices":{…},"quotes":{…} — без затварящата скоба; общото начало за run и chart.
+     * Кръстосаните със сигнали не се подават: двигателят ги смята от основните им (свещите и цената сега), както в теста.
+     */
+    private fun prices(now: Long, store: PriceStore, wanted: Set<String>): StringBuilder {
+        val pairs = Crosses.sources(wanted)
         val quotes = store.state().quotes
         val sb = StringBuilder(4_000_000)
         sb.append("{\"now\":").append(now).append(",\"prices\":{")

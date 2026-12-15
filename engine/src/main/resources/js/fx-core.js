@@ -13,8 +13,22 @@
     USDCAD: { name: "USD/CAD", pip: 0.0001, digits: 5, spread: 1.5 },
     NZDUSD: { name: "NZD/USD", pip: 0.0001, digits: 5, spread: 1.6 },
     XAUUSD: { name: "XAU/USD", pip: 0.1, digits: 2, spread: 3.0, buf_scale: 10 },
+    // Кръстосаните двойки не се теглят отделно: свещите им се смятат от двете основни на същото време (legs: [двойка, +1 умножава / −1 дели]).
+    // Откриването и затварянето са точни; върхът и дъното — не (двете основни рядко стигат върха си в един и същи миг).
+    // Затова честният тест ги проверява и с най-широката възможна свещ, и с най-тясната (само откриване и затваряне), а сигналите
+    // са по средната. Спредът е моделен (типичен спред + комисиона при ECN сметка) — по-висок от основните.
+    EURJPY: { name: "EUR/JPY", pip: 0.01, digits: 3, spread: 1.8, legs: [["EURUSD", 1], ["USDJPY", 1]] },
+    GBPJPY: { name: "GBP/JPY", pip: 0.01, digits: 3, spread: 2.8, legs: [["GBPUSD", 1], ["USDJPY", 1]] },
+    AUDJPY: { name: "AUD/JPY", pip: 0.01, digits: 3, spread: 2.0, legs: [["AUDUSD", 1], ["USDJPY", 1]] },
+    EURGBP: { name: "EUR/GBP", pip: 0.0001, digits: 5, spread: 1.5, legs: [["EURUSD", 1], ["GBPUSD", -1]] },
+    EURAUD: { name: "EUR/AUD", pip: 0.0001, digits: 5, spread: 2.4, legs: [["EURUSD", 1], ["AUDUSD", -1]] },
+    EURCHF: { name: "EUR/CHF", pip: 0.0001, digits: 5, spread: 2.0, legs: [["EURUSD", 1], ["USDCHF", 1]] },
   };
   FX.PAIR_KEYS = Object.keys(FX.PAIRS);
+  /** Осемте с отделни цени; кръстосаните се смятат от тях. */
+  FX.CORE_KEYS = FX.PAIR_KEYS.filter((p) => !FX.PAIRS[p].legs);
+  FX.CROSS_KEYS = FX.PAIR_KEYS.filter((p) => FX.PAIRS[p].legs);
+  FX.CROSS_MODES = ["mid", "wide", "narrow"];
 
   // buffer_pips: отстъп за поръчки; valid_bars: колко свещи чака поръчката; max_bars: най-дълго държане.
   FX.TIMEFRAMES = {
@@ -145,6 +159,39 @@
     const close = FX.weekCloseAfter(last[0]);
     if (close < last[0] + 14400 && lastHour + 3600 >= close) return h4;
     return h4.slice(0, -1);
+  };
+
+  /* ---------------------------------------------------------- кръстосани двойки */
+  const legValue = (x, e) => (e > 0 ? x : 1 / x);
+  /**
+   * Свещите на кръстосана двойка от свещите на двете основни (само общите времена; уикендът вече е махнат).
+   * mode: "wide" — най-широката възможна свещ (върховете на двете основни в един миг), "narrow" — най-тясната
+   * (само откриване и затваряне), "mid" (по подразбиране) — средата между тях. Истинската свещ е между двете крайности.
+   */
+  FX.synthBars = function (pair, legBars, mode) {
+    const info = FX.PAIRS[pair], [[, ea], [, eb]] = info.legs, d = info.digits, [A, B] = legBars, out = [];
+    const f = (x, y) => legValue(x, ea) * legValue(y, eb);
+    for (let i = 0, j = 0; i < A.length; i++) {
+      const t = A[i][0];
+      while (j < B.length && B[j][0] < t) j++;
+      if (j >= B.length) break;
+      if (B[j][0] !== t) continue;
+      const a = A[i], b = B[j];
+      const o = FX.round(f(a[1], b[1]), d), c = FX.round(f(a[4], b[4]), d);
+      // Най-високото възможно: при умножение — върхът; при деление — дъното на делителя.
+      const hi = f(ea > 0 ? a[2] : a[3], eb > 0 ? b[2] : b[3]), lo = f(ea > 0 ? a[3] : a[2], eb > 0 ? b[3] : b[2]);
+      const top = Math.max(o, c), bottom = Math.min(o, c);
+      const h = mode === "wide" ? hi : mode === "narrow" ? top : (hi + top) / 2;
+      const l = mode === "wide" ? lo : mode === "narrow" ? bottom : (lo + bottom) / 2;
+      out.push([t, o, Math.max(FX.round(h, d), top), Math.min(FX.round(l, d), bottom), c]);
+    }
+    return out;
+  };
+  /** Цената сега на кръстосана двойка от цените на основните; времето е по-старото от двете. */
+  FX.synthQuote = function (pair, quotes) {
+    const info = FX.PAIRS[pair], [[a, ea], [b, eb]] = info.legs, qa = quotes[a], qb = quotes[b];
+    if (!qa || !qb || !(qa.price > 0) || !(qb.price > 0)) return null;
+    return { price: FX.round(legValue(qa.price, ea) * legValue(qb.price, eb), info.digits), time: Math.min(qa.time || 0, qb.time || 0) };
   };
 
   FX.toH4 = function (h1) {

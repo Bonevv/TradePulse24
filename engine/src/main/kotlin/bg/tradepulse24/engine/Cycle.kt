@@ -137,11 +137,13 @@ class Cycle(
         // Цените — и за инструментите на отворените ми сделки (стратегията може вече да не е избрана, а сделката се следи),
         // за избраните наскоро в „🧮 Колко лота?“ / „＋ Добави сделка“ и за курсовете, с които печалбата им се превръща във валутата на сметките.
         val openAtStart = files.trades().open
-        val wanted = items.values.flatten().toSet() + openAtStart.map { it.pair } + settings.watched(now)
+        // Кръстосаните със сигнали се смятат от основните — теглят се те (истинската им цена — само за моя сделка или „Колко лота?“).
+        val signalPairs = items.values.flatten().toSet()
+        val wanted = Crosses.sources(signalPairs) + openAtStart.map { it.pair } + settings.watched(now)
         val currencies = (files.accounts().active.map { it.currency } + openAtStart.map { it.currency }).toSet().ifEmpty { setOf("USD") }
         // Индекс или петрол: печалбата може да е в друга валута по договора при брокера (на сделката или запомнения).
         fun specs(p: String) = (openAtStart.filter { it.pair == p }.mapNotNull { it.spec } + listOfNotNull(settings.contract(p))).distinct()
-        val pairs = wanted + wanted.flatMap { p -> Risk.needs(p, currencies) + specs(p).flatMap { Risk.needs(p, currencies, it) } }
+        val pairs = wanted + (wanted + signalPairs).flatMap { p -> Risk.needs(p, currencies) + specs(p).flatMap { Risk.needs(p, currencies, it) } }
         // Проверката „от теста насам“: веднъж на ден всички одобрени комбинации и избраните. Тогава се обновяват и цените на
         // инструментите им (иначе се обновяват само следените) — новите свещи са нужни, за да има нови сделки.
         val pool = Forward.pool(catalog, selection)
@@ -176,7 +178,7 @@ class Cycle(
         val priceSources = settings.prices(keys)
         val prices = if (priceSources.isNotEmpty() && pairs.isNotEmpty()) runCatching {
             PriceUpdater(files.store, http, priceSources.associateWithTo(LinkedHashMap()) { keys.get(it) }, sleep, settings.oandaLive)
-                .update(now, force || forwardStart, if (forwardStart) pairs + pool.values.flatten() else pairs)
+                .update(now, force || forwardStart, if (forwardStart) pairs + Crosses.sources(pool.values.flatten()) else pairs)
         }.onFailure { errors.add("Цени: " + (it.message ?: it.javaClass.simpleName)) }.getOrNull()
         else {
             if (priceSources.isEmpty()) errors.add(if (keys.hasPrices) "Всички източници на цени с ключ са изключени (Настройки → Цени и графики)." else "Няма ключ за цени (Tiingo, Twelve Data или OANDA) — сигналите се смятат по старите данни.")
@@ -250,7 +252,9 @@ class Cycle(
                 val live = files.store.state()
                 val blocked = live.blocked.filterValues { it.until > now }.toMutableMap()
                 val sourceKeys = priceSources.associateWithTo(LinkedHashMap()) { keys.get(it) }
-                for (pair in backPool.keys.sortedByDescending { backPool[it]?.size ?: 0 }) {
+                // Кръстосаните — от старата история на основните им.
+                val downloads = Backward.downloads(backPool)
+                for (pair in downloads.keys.sortedByDescending { downloads[it] ?: 0 }) {
                     if (left <= 0) break
                     val until = Backward.until(catalog, pair) ?: continue
                     val start = back.pairs[pair] ?: PastPair(until = until)
@@ -265,7 +269,7 @@ class Cycle(
                 val todo = Backward.todo(back, backPool)
                 if (todo.isNotEmpty()) {
                     for ((pair, list) in todo.take(if (forwardNow) Backward.CHUNK_NOW else Backward.CHUNK).groupBy { it.substringAfter('|') }) {
-                        val until = back.pairs[pair]?.until ?: continue
+                        val until = (if (Crosses.isCross(pair)) Backward.until(catalog, pair) else back.pairs[pair]?.until) ?: continue
                         try {
                             back = Backward.merge(back, engine.use { it.backward(now, files.past, list.associate { k -> k.substringBefore('|') to listOf(pair) }, until) }, catalog)
                         } catch (e: Throwable) {

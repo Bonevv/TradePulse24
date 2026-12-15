@@ -63,6 +63,8 @@
     let beLevel = null, beTo = null;
     if (be && be.atr !== undefined) { beLevel = price + d * be.atr * od.atr; beTo = price + d * (be.offset || 0); }
     else if (be && be.frac_mid !== undefined && od.mid !== undefined && od.mid !== null) { beLevel = price + d * be.frac_mid * Math.abs(od.mid - price); beTo = price; }
+    // Стоп на входа, когато цената докосне +r × риска (от следващата по-малка свещ) — за сравнението „стоп на входа при +1R“ в каталога.
+    else if (be && be.r !== undefined) { beLevel = price + d * be.r * dist; beTo = price + d * (be.offset || 0); }
     Object.assign(st, {
       status: "open", dir: d, entry: ref, fill_price: price, fill_time: Math.trunc(t), stop0: stop, stop,
       parts, best: price, trail_dist: ex.trail ? dist : null, be_level: beLevel, be_to: beTo, be_done: false,

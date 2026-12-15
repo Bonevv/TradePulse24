@@ -42,7 +42,8 @@ class CycleTest {
         // Forward.CHUNK стратегии; останалите — в следващите цикли.
         val pool = Forward.pool(catalog, setOf(catalog.defaults().first()))
         val poolPairs = pool.values.flatten().toSet()
-        assertTrue("цените на всички за проверката", report.prices!!.total >= poolPairs.size)
+        // Кръстосаните (GBP/JPY…) не се теглят — смятат се от двете основни, а те се теглят.
+        assertTrue("цените на всички за проверката", report.prices!!.total >= Crosses.sources(poolPairs).size)
         var fwd = files.forward()
         assertEquals(catalog.dataEnd, fwd.since)
         assertEquals(now, fwd.passAt)

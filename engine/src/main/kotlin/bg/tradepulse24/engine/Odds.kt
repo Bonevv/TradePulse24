@@ -26,6 +26,11 @@ object Odds {
     const val GOOD = 0.65
     const val PER_PAIR = 2
     const val MAX = 10
+    /**
+     * Почти същата като вече препоръчана: седмичният ѝ резултат в теста върви с нейния (корелация поне толкова — каталогът, corr).
+     * Тогава в препоръката е само по-доходната от двете: две такива са по-скоро един залог в двоен размер, не два.
+     */
+    const val CORR = 0.5
 
     /** Общото разпределение на „Шарп на сделка“: средно, разсейване на истинските стойности и броя тествани комбинации. */
     data class Prior(val mean: Double, val sd: Double, val tested: Int)
@@ -59,10 +64,16 @@ object Odds {
         return Triple(s / sd, 1 / sqrt(n), sd)
     }
 
-    /** Общото разпределение от всички тествани комбинации (двойниците — веднъж). */
-    fun prior(c: Catalog): Prior {
+    /**
+     * Общото разпределение от тестваните комбинации (двойниците — веднъж). cross: true — само кръстосаните двойки, false — само
+     * останалите, null — всички. Кръстосаните са отделно: разходите им са по-високи и средното им е по-ниско; така всяка група
+     * се свива към своето средно и новите инструменти не местят шанса на старите.
+     */
+    fun prior(c: Catalog, cross: Boolean? = null): Prior {
         val seen = HashSet<String>()
-        val xs = c.entries.flatMap { e -> e.pairs.filter { it.trades >= MIN_TRADES && seen.add(Catalog.twin(it)) }.mapNotNull(::measure) }
+        val xs = c.entries.flatMap { e ->
+            e.pairs.filter { it.trades >= MIN_TRADES && (cross == null || Crosses.isCross(it.pair) == cross) && seen.add(Catalog.twin(it)) }.mapNotNull(::measure)
+        }
         if (xs.size < 3) return Prior(0.0, 0.0, xs.size)
         val w = xs.map { 1 / (it.second * it.second) }
         val sw = w.sum()

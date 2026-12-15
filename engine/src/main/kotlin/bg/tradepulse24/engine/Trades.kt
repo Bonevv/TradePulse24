@@ -676,8 +676,8 @@ object MyTrades {
             }
             if (s.tp1 != t.tp1 || s.tp2 != t.tp2) t = t.copy(tp1 = s.tp1, tp2 = s.tp2)
             Entry.minutesLeft(s, now)?.takeIf { it in 1..15 }?.let { m ->
-                val hour = Entry.closeHour(s) ?: 0
-                note("time:" + MarketTime.sofia(now).toLocalDate(), "· излиза след $m мин", "Стратегията затваря сделката до %02d:00 — ще я затворя в дневника на нейната цена. Затвори я и при брокера.".format(hour),
+                val hour = Entry.closeLabel(s) ?: "края на деня"
+                note("time:" + MarketTime.sofia(now).toLocalDate(), "· излиза след $m мин", "Стратегията затваря сделката до $hour — ще я затворя в дневника на нейната цена. Затвори я и при брокера.",
                     "След $m минути стратегията затваря сделката по $name. Затвори я и при брокера.")
             }
             return Tracked(t.copy(checkedTo = lastBar ?: t.checkedTo), true, notes)
@@ -768,9 +768,9 @@ object MyTrades {
                 } else t = t.copy(modelStop = ns)
             }
             Entry.minutesLeft(s, now)?.takeIf { it in 1..15 }?.let { m ->
-                val hour = Entry.closeHour(s) ?: 0
+                val hour = Entry.closeLabel(s) ?: "края на деня"
                 note("time:" + MarketTime.sofia(now).toLocalDate(), "· стратегията излиза след $m мин",
-                    "Стратегията затваря до %02d:00. Целите са твои, затова не я затварям сам — по-сигурно е да я затвориш и ти (и тук с „Затвори“).".format(hour),
+                    "Стратегията затваря до $hour. Целите са твои, затова не я затварям сам — по-сигурно е да я затвориш и ти (и тук с „Затвори“).",
                     "След $m минути стратегията затваря сделката по $name. По-сигурно е да я затвориш и ти.")
             }
         }

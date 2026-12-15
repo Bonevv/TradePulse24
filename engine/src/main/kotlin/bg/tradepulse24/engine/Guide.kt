@@ -109,9 +109,9 @@ object Guide {
     fun style(s: Signal, hold: Hold?): Style {
         val swing = s.style == "swing"
         val h = hold?.takeIf { it.n >= MIN_HOLD }
-        val close = Entry.closeHour(s)
+        val close = Entry.closeLabel(s)
         val note = when {
-            close != null -> "затваря до %02d:00".format(close)
+            close != null -> "затваря до $close"
             swing -> "държи и през нощта" + (h?.takeIf { it.weekend >= 0.15 }?.let { " · ~${maxOf(1, (it.weekend * 10).roundToInt())} от 10 остават през уикенда" } ?: "")
             h != null && h.p75 <= 12 * 3600 -> "в рамките на деня"
             h != null -> "понякога остава и през нощта"
@@ -127,8 +127,8 @@ object Guide {
         }
         val wait = if (s.status == "pending") (s.validUntil?.let { it - now } ?: 0L).coerceIn(0L, 86_400L) else 0L
         var out = (wait + h).coerceIn(2 * 3600L, 7 * 86_400L)
-        Entry.closeHour(s)?.let { hour ->
-            val close = MarketTime.sofia(now).withHour(hour).withMinute(0).withSecond(0).withNano(0).toEpochSecond()
+        Entry.closeAt(s)?.let { at ->
+            val close = MarketTime.sofia(now).withHour(at / 60).withMinute(at % 60).withSecond(0).withNano(0).toEpochSecond()
             if (close > now) out = minOf(out, close - now + 1800)
         }
         return out
@@ -474,6 +474,8 @@ object Guide {
         if (su.group != Group.SKIP) su.voided.forEach { out.add("✖ $it") }
         out.add("${su.style.full} · ${su.lead.strategyName} (${su.lead.tfLabel})" +
             (if (su.others.isNotEmpty()) " · + още ${su.others.size} в същата посока" else ""))
+        // Как се управлява (Версия 10): стоп и цел с една дума — подробно е в картата.
+        if (su.group != Group.SKIP) Management.short(su.lead, su.side)?.let { out.add(it) }
         if (su.group != Group.SKIP) {
             val hz = su.hazards.filter { it.level >= Level.MEDIUM }
             out.add(if (hz.isEmpty()) "Риск сега: нисък" else "⚠ Риск сега: ${su.risk.word} — " + hz.take(2).joinToString("; ") { it.text })
@@ -511,16 +513,16 @@ object Guide {
         Impact.relevant(t.pair, news).filter { !it.tentative && it.time > now && it.time - now <= NEWS_CARD * 60L }.minByOrNull { it.time }?.let { e ->
             if ("ack:news:${e.id}" !in t.alerts) return beforeNews(t, e, quote?.price, Chance.find(moves, t.pair, e.currency), now)
         }
-        for (k in t.todo) todo(t, k)?.let { return it }
+        for (k in t.todo) todo(t, k, s)?.let { return it }
         // Без стоп (записана без него, поръчка без стоп, сделка отпреди версия 7) — първо стопът.
         if (t.stop == null) return Step(-1, "🛡", "Сложи стоп при брокера", "Без стоп една новина може да изтрие седмица печалба. Въведи го и тук.", act = Act.STOP)
         if ((t.follow || t.stopFollow) && s != null && s.status == "open") Entry.minutesLeft(s, now)?.takeIf { it in 1..60 }?.let { m ->
-            val hour = Entry.closeHour(s) ?: 0
-            if (t.follow) return Step(0, "⏰", "Стратегията затваря до %02d:00 — затвори тогава".format(hour), "Остават $m мин. Ще я затворя в дневника на цената ѝ — затвори я и при брокера.")
+            val hour = Entry.closeLabel(s) ?: "края на деня"
+            if (t.follow) return Step(0, "⏰", "Стратегията затваря до $hour — затвори тогава", "Остават $m мин. Ще я затворя в дневника на цената ѝ — затвори я и при брокера.")
             // Смесено: целите са мои — не се затваря сама, но по-сигурното се казва (с „Държа я“, ако решиш да остане).
             val key = "time:" + MarketTime.sofia(now).toLocalDate()
-            if ("ack:$key" !in t.alerts) return Step(0, "⏰", "Стратегията затваря до %02d:00 — по-сигурно затвори тогава".format(hour),
-                "Остават $m мин. Стопът ти следва стратегията, а тя не държи тази сделка след %02d:00. Целите са твои — реши: затвори или я дръж.".format(hour), key, Act.CLOSE)
+            if ("ack:$key" !in t.alerts) return Step(0, "⏰", "Стратегията затваря до $hour — по-сигурно затвори тогава",
+                "Остават $m мин. Стопът ти следва стратегията, а тя не държи тази сделка след $hour. Целите са твои — реши: затвори или я дръж.", key, Act.CLOSE)
         }
         val ny = java.time.Instant.ofEpochSecond(now).atZone(MarketTime.NEW_YORK)
         val weekend = "weekend:${ny.toLocalDate()}"
@@ -542,15 +544,35 @@ object Guide {
             })
     }
 
-    private fun todo(t: MyTrade, key: String): Step? {
+    /** Какво ще прави стратегията със стопа — за първото указание след „Влязох“ (само когато стопът следва стратегията). */
+    private fun stopNote(m: Manage?, s: Signal?): String {
+        m ?: return ""
+        return when (m.stop) {
+            "fixed" -> " Стопът е фиксиран — не го мести."
+            "tp1" -> ""
+            "be" -> s?.let { sig -> Management.beTrigger(m, Management.levels(sig))?.let { " Когато цената стигне ${Speech.price(it, sig.pair)}, стратегията мести стопа на входа — ще ти кажа." } }
+                ?: " Стратегията ще премести стопа на входа — ще ти кажа кога."
+            else -> " Стратегията мести стопа — ще ти казвам новото ниво."
+        }
+    }
+
+    private fun todo(t: MyTrade, key: String, s: Signal? = null): Step? {
         fun p(v: Double?) = Speech.price(v, t.pair)
         return when {
             key == MyTrades.TODO_LEVELS -> {
                 val stop = t.stop ?: return Step(-1, "🛡", "Сложи стоп при брокера", "Без стоп една новина може да изтрие седмица печалба. Въведи го и тук.", key, Act.STOP)
                 val two = t.tp1 != null && t.tp2 != null && !t.firstDone
                 val target = if (two) t.tp2 else t.tp1 ?: t.tp2
-                Step(0, "🎯", "Сложи при брокера стоп ${p(stop)}" + (target?.let { " и цел ${p(it)}" } ?: ""),
-                    if (two) "При цел 1 (${p(t.tp1)}) ще ти кажа да затвориш половината и да преместиш стопа на входа." else "Така брокерът я затваря сам при стопа или целта.", key)
+                // Указанията на стратегията важат, когато я следваш (целите — само при „Следвай стратегията“).
+                val m = s?.manage?.takeIf { t.follow || t.stopFollow }
+                val exits = m?.exits(t.dir).orEmpty()
+                val detail = when {
+                    two -> "При цел 1 (${p(t.tp1)}) ще ти кажа да затвориш половината и да преместиш стопа на входа."
+                    target == null && t.follow && m != null -> "Без цел: " + (if (exits.isNotEmpty()) "стратегията излиза, когато ${exits.joinToString("; или когато ")}"
+                        else "стратегията излиза по стопа или по време") + " — ще ти кажа кога да затвориш."
+                    else -> "Така брокерът я затваря сам при стопа или целта."
+                } + (if (two) "" else stopNote(m, s))
+                Step(0, "🎯", "Сложи при брокера стоп ${p(stop)}" + (target?.let { " и цел ${p(it)}" } ?: ""), detail, key)
             }
             key == MyTrades.TODO_STOP -> {
                 val stop = t.stop ?: return null

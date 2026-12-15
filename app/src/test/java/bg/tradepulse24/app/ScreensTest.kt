@@ -29,6 +29,7 @@ import bg.tradepulse24.engine.CycleState
 import bg.tradepulse24.engine.Headline
 import bg.tradepulse24.engine.HeadlineState
 import bg.tradepulse24.engine.JSON
+import bg.tradepulse24.engine.Manage
 import bg.tradepulse24.engine.MarketStatus
 import bg.tradepulse24.engine.MyTrade
 import bg.tradepulse24.engine.Prop
@@ -53,6 +54,14 @@ import java.io.File
 /** Сряда 9.12.2026, 13:10 UTC (15:10 по София). */
 private const val FIXED = 1_796_821_800L
 
+/** Управлението на примерните сигнали — както го описва двигателят (FX.manageOf) за тези стратегии. */
+private val LINE_ST = Manage(stop = "line", lineBuy = "линията на Supertrend(10, 3)", lineSell = "линията на Supertrend(10, 3)", parts = listOf(listOf(1.0, null)),
+    exitsBuy = listOf("Supertrend(10, 3) обърне надолу"), exitsSell = listOf("Supertrend(10, 3) обърне нагоре"), maxBars = 500, bar = "4 часа")
+private val SAR_D1 = Manage(parts = listOf(listOf(1.0, null)), exitsBuy = listOf("Параболата (SAR) обърне надолу"), exitsSell = listOf("Параболата (SAR) обърне нагоре"),
+    maxBars = 200, bar = "1 ден")
+private val ROLE_H1 = Manage(parts = listOf(listOf(1.0, null)), exitsBuy = listOf("свещ затвори от другата страна на EMA 20"),
+    exitsSell = listOf("свещ затвори от другата страна на EMA 20"), closeAt = 22 * 60, maxBars = 20, bar = "1 час")
+
 /** Рисува всички екрани с примерни данни и записва картинки в build/screens — за преглед без телефон. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -71,11 +80,15 @@ class ScreensTest {
         val first = "lib_supertrend_ema-H4|USDJPY".also { check(it in catalog.approved) }.split('|')
         val signals = listOf(
             Signal("s1", first[0], "Супертренд + EMA", first[1], "USD/JPY", "H4", "4 часа", "swing", "open", signalTime = now - 7200, orders = emptyList(),
-                why = "Цената затвори над Супертренда, а EMA 200 сочи нагоре.", dir = 1, fillPrice = 154.321, fillTime = now - 3600, stop = 153.5, stop0 = 153.5, tp1 = 155.9, tp2 = 157.2, exitRules = listOf("Стоп на входа след първа цел.")),
+                why = "Цената затвори над Супертренда, а EMA 200 сочи нагоре.", dir = 1, fillPrice = 154.321, fillTime = now - 3600, stop = 153.5, stop0 = 153.5,
+                exitRules = listOf("Стоп: линията на Supertrend, която следва цената.", "Изход, когато Supertrend обърне посоката."), manage = LINE_ST),
             Signal("s2", "lib_psar_ema-H1", "Parabolic SAR + EMA", "XAUUSD", "XAU/USD", "H1", "1 час", "day", "pending", signalTime = now - 900, validUntil = now + 3 * 3600,
-                orders = listOf(Order(1, "stop", 2650.5, 2640.0, 2671.0, 2690.0), Order(-1, "stop", 2630.0, 2641.0, 2610.0, 2590.0)), why = "Две поръчки около диапазона."),
+                orders = listOf(Order(1, "stop", 2650.5, 2640.0, 2671.0, 2690.0), Order(-1, "stop", 2630.0, 2641.0, 2610.0, 2590.0)), why = "Две поръчки около диапазона.",
+                manage = Manage(stop = "tp1", afterFirst = true, parts = listOf(listOf(0.5, null), listOf(0.5, null)), closeAt = 23 * 60, maxBars = 14, bar = "1 час")),
             Signal("s4", "lib_donchian-H1", "Пробив на Дончиан", "XAUUSD", "XAU/USD", "H1", "1 час", "day", "open", signalTime = now - 5400,
-                why = "Пробив на 20-часовия връх.", dir = 1, fillPrice = 2641.0, fillTime = now - 3000, stop = 2633.0, stop0 = 2633.0, tp1 = 2657.0, tp2 = 2665.0),
+                why = "Пробив на 20-часовия връх.", dir = 1, fillPrice = 2641.0, fillTime = now - 3000, stop = 2633.0, stop0 = 2633.0, tp1 = 2657.0, tp2 = 2665.0,
+                manage = Manage(stop = "line", lineBuy = "долната граница на канала на Дончиан (10)", lineSell = "горната граница на канала на Дончиан (10)",
+                    parts = listOf(listOf(0.5, 2.0), listOf(0.5, 3.0)), closeAt = 23 * 60, maxBars = 14, bar = "1 час")),
             Signal("s3", "lib_bb_revert-H4", "Връщане от Болинджър", "AUDUSD", "AUD/USD", "H4", "4 часа", "swing", "closed", reason = "tp2", signalTime = now - 86400, exitTime = now - 4000, dir = -1, r = 1.8),
         )
         f.store.saveState(bg.tradepulse24.engine.PriceState(quotes = mapOf(
@@ -227,9 +240,11 @@ class ScreensTest {
         scrollTo(key)
         val list = compose.onAllNodes(hasScrollToKeyAction())[0].fetchSemanticsNode().boundsInRoot
         val nodes = compose.onAllNodesWithText(text).fetchSemanticsNodes()
-        // Истинското място (не отрязаното от края на списъка): карта, която е почти изцяло над него, не се брои.
-        val id = nodes.filter { it.layoutInfo.isPlaced && it.positionInRoot.y >= list.top - 1 && it.positionInRoot.y < list.bottom }
-            .minByOrNull { it.positionInRoot.y }?.id ?: error("$key: няма „$text“ на екрана")
+        // Истинското място (не отрязаното от края на списъка): карта, която е почти изцяло над него, не се брои. Ако картата е по-висока
+        // от екрана, бутонът ѝ е под края му — тогава най-горният под края (performScrollTo го показва).
+        val placed = nodes.filter { it.layoutInfo.isPlaced && it.positionInRoot.y >= list.top - 1 }
+        val id = (placed.filter { it.positionInRoot.y < list.bottom }.ifEmpty { placed }).minByOrNull { it.positionInRoot.y }?.id
+            ?: error("$key: няма „$text“ на екрана")
         // По номера на елемента, не по поредния номер: списъкът може да подготви още редове между двете търсения.
         compose.onNode(androidx.compose.ui.test.SemanticsMatcher("id $id") { it.id == id }).performScrollTo().performClick()
         compose.waitForIdle()
@@ -709,7 +724,7 @@ class ScreensTest {
         compose.onAllNodesWithText("▾ Още:", substring = true)[0].performScrollTo().performClick(); compose.waitForIdle()
         chip("EUR/CHF")
     }
-    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMorePairs() = shoot("phone-66-more-pairs", Tab.SIGNALS, "EUR/CHF е без сигнали") {
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMorePairs() = shoot("phone-66-more-pairs", Tab.SIGNALS, "Сигнали за EUR/CHF идват само от стратегия по нея") {
         morePairs("＋ Добави сделка")
         chip("Купих")
         compose.onAllNodesWithText("По-малко", substring = true)[0].performScrollTo()
@@ -758,18 +773,21 @@ class ScreensTest {
         val old = f.run()!!
         val extra = listOf(
             Signal("v1", "graal-H1", "Светия Граал", "USDCAD", "USD/CAD", "H1", "1 час", "day", "open", signalTime = now - 1800,
-                why = "Отскок от EMA 20 в посоката на тренда.", dir = 1, fillPrice = 1.3820, fillTime = now - 1500, stop = 1.3800, stop0 = 1.3800, tp1 = 1.3850, tp2 = 1.3880,
-                exitRules = listOf("Стоп под последното дъно.", "Дневна — затваря до 22:00.")),
+                why = "Отскок от EMA 20 в посоката на тренда.", dir = 1, fillPrice = 1.3820, fillTime = now - 1500, stop = 1.3800, stop0 = 1.3800, tp1 = 1.3840, tp2 = 1.3860,
+                exitRules = listOf("Стоп под дъното на свещта, която докосна EMA 20.", "Дневна — затваря до 23:00."),
+                manage = Manage(stop = "tp1", afterFirst = true, parts = listOf(listOf(0.5, 1.0), listOf(0.5, 2.0)), closeAt = 23 * 60, maxBars = 14, bar = "1 час")),
             Signal("v2", "lib_psar_ema-D1", "Парабола + 200 EMA", "EURUSD", "EUR/USD", "D1", "1 ден", "swing", "pending", signalTime = now - 3600, validUntil = now + 20 * 3600,
-                orders = listOf(Order(1, "stop", 1.0868, 1.0826, 1.0910, 1.0952)), why = "Параболата обърна нагоре над 200 EMA — купува при пробив на върха.",
-                exitRules = listOf("Стоп: 1.5 × ATR(14) от входа.")),
+                orders = listOf(Order(1, "stop", 1.0868, 1.0826, null, null)), why = "Параболата обърна нагоре над 200 EMA — купува при пробив на върха.",
+                exitRules = listOf("Стоп: 1.5 × ATR(14) от входа.", "Без цел — изход, когато параболата обърне."), manage = SAR_D1),
             Signal("v3", "book_role_reversal-H1", "Role Reversal · пробив и ретест", "GBPUSD", "GBP/USD", "H1", "1 час", "day", "open", signalTime = now - 2700,
-                why = "Пробив и ретест на 1,2700.", dir = 1, fillPrice = 1.2704, fillTime = now - 2400, stop = 1.2684, stop0 = 1.2684, tp1 = 1.2734, tp2 = 1.2764,
-                exitRules = listOf("Изход при затваряне под EMA 20 или след 20 свещи.", "Дневният H1 вариант затваря до 22:00.")),
+                why = "Пробив и ретест на 1,2700.", dir = 1, fillPrice = 1.2704, fillTime = now - 2400, stop = 1.2684, stop0 = 1.2684,
+                exitRules = listOf("Изход при затваряне под EMA 20 или след 20 свещи.", "Дневният H1 вариант затваря до 22:00."), manage = ROLE_H1),
             Signal("v4", "lib_triple_supertrend-H4", "Тройно Supertrend", "AUDUSD", "AUD/USD", "H4", "4 часа", "swing", "open", signalTime = now - 4 * 3600,
-                why = "И трите Supertrend обърнаха надолу.", dir = -1, fillPrice = 0.6540, fillTime = now - 4 * 3600 + 600, stop = 0.6570, stop0 = 0.6570),
+                why = "И трите Supertrend обърнаха надолу.", dir = -1, fillPrice = 0.6540, fillTime = now - 4 * 3600 + 600, stop = 0.6570, stop0 = 0.6570,
+                manage = Manage(parts = listOf(listOf(1.0, null)), exitsBuy = listOf("Supertrend(10, 1) обърне надолу"), exitsSell = listOf("Supertrend(10, 1) обърне нагоре"),
+                    maxBars = 500, bar = "4 часа")),
             Signal("v5", "day_v3_rev_book_role_reversal-H1", "Role Reversal · пробив и ретест · преработка · дневен лимит", "USDCHF", "USD/CHF", "H1", "1 час", "day", "pending",
-                signalTime = now - 1200, validUntil = now + 3 * 3600, orders = listOf(Order(-1, "stop", 0.8030, 0.8052, 0.7998, null)), why = "Пробив надолу и ретест."),
+                signalTime = now - 1200, validUntil = now + 3 * 3600, orders = listOf(Order(-1, "stop", 0.8030, 0.8052, null, null)), why = "Пробив надолу и ретест.", manage = ROLE_H1),
         )
         writeAtomic(f.signals, JSON.encodeToString(SignalRun.serializer(), old.copy(signals = old.signals + extra)))
         f.store.saveState(f.store.state().let { it.copy(quotes = it.quotes + mapOf(
@@ -945,4 +963,43 @@ class ScreensTest {
         press(key, "Още ▾")
         compose.onAllNodesWithText("не я затварям сам", substring = true)[0].performScrollTo()
     } }
+
+    // Версия 10: как се управлява сделката — стопът (фиксиран или кога и къде се мести), целите (фиксирани и къде), изходът и часът.
+    /** Новият сигнал по USD/CAD (Светия Граал): Цел 1 при +1R — половината и стопът на входа, Цел 2 при +2R, затваря до 23:00. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneManageSignal() = v7().let { shoot("phone-96-manage-signal", Tab.SIGNALS, "След Цел 1 — на входа (1,382)") {
+        scrollTo("su-v1")
+        compose.onAllNodesWithText("След Цел 1 — на входа (1,382)", substring = true)[0].performScrollTo()
+        assertTrue(compose.onAllNodesWithText("Цел 1 1,384 (+1R) — затвори половината и премести стопа на входа.", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("Ако още е отворена — затвори до 23:00 (по София).", substring = true).fetchSemanticsNodes().isNotEmpty())
+    } }
+    /** Role Reversal по GBP/USD: стопът е фиксиран, без цел — изход по правило, до 22:00; 💡 — „стоп на входа при +1R“ в теста е по-лошо. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneManageFixed() = v7().let { shoot("phone-97-manage-fixed", Tab.SIGNALS, "Стоп на входа при +1R (1,2724)? В теста — по-лошо") {
+        scrollTo("su-v3")
+        compose.onAllNodesWithText("Стоп на входа при +1R (1,2724)?", substring = true)[0].performScrollTo()
+        assertTrue(compose.onAllNodesWithText("Стоп 1,2684 — фиксиран: стратегията не го мести, не го мести и ти.", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("Без фиксирана цел — не слагай цел при брокера: изходът е по правилото долу.", substring = true).fetchSemanticsNodes().isNotEmpty())
+    } }
+    /**
+     * Сделката по златото, следвана по стратегията: стопът следва долната граница на канала и стратегията вече го вдигна (2633 → 2638),
+     * целите са фиксирани (+2R и +3R), затваря до 23:00.
+     */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneManageTrade() = mixedGold().let { key ->
+        val f = app.files
+        f.saveTrades(f.trades().let { b -> b.copy(open = b.open.map {
+            if ("m-" + it.id == key) it.copy(follow = true, stopFollow = false, tp1 = 2657.0, tp2 = 2665.0, todo = emptyList()) else it }) })
+        shoot("phone-98-manage-trade", Tab.SIGNALS, "Сега стопът е 2638 (при стопа загубата е −0,38R вместо −1R).") {
+            seg("Моите")
+            press(key, "Още ▾")
+            compose.onAllNodesWithText("🧭 Как я управлява стратегията", substring = true)[0].performScrollTo()
+        }
+    }
+    /** Препоръката като портфейл: „Парабола + 200 EMA“ (4 ч.) по златото не влиза — седмичният ѝ резултат в теста върви с KAMA. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phonePortfolio() = shoot("phone-99-portfolio", Tab.SETTINGS, "двете са по-скоро един залог") {
+        page("Стратегии"); scrollTo("lib_psar_ema-H4|XAUUSD")
+    }
+    /** Кръстосаната двойка GBP/JPY — сметната от GBP/USD × USD/JPY; минава с трите възможни свещи, но шансът ѝ е под прага за препоръка. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCrossCard() = shoot("phone-100-cross", Tab.SETTINGS, "Кръстосана двойка: цените ѝ са сметнати от GBP/USD × USD/JPY") {
+        page("Стратегии"); press("lib_psar_adx-D1|GBPJPY", "Подробно ▾")
+        compose.onAllNodesWithText("Кръстосана двойка: цените ѝ са сметнати", substring = true)[0].performScrollTo(); compose.waitForIdle()
+    }
 }

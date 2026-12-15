@@ -15,8 +15,9 @@ data class BrokerCost(val spread: Double = 0.0, val commission: Double = 0.0) {
  * По-ниските разходи не вдигат шанса — тестът остава по-строгият.
  */
 object BrokerCosts {
-    /** Спред + комисиона в пипсове, с които е тестът (FX.PAIRS в fx-core.js). */
-    val MODEL = mapOf("EURUSD" to 1.0, "GBPUSD" to 1.4, "USDJPY" to 1.2, "AUDUSD" to 1.2, "USDCHF" to 1.5, "USDCAD" to 1.5, "NZDUSD" to 1.6, "XAUUSD" to 3.0)
+    /** Спред + комисиона в пипсове, с които е тестът (FX.PAIRS в fx-core.js); кръстосаните — по-високи. */
+    val MODEL = mapOf("EURUSD" to 1.0, "GBPUSD" to 1.4, "USDJPY" to 1.2, "AUDUSD" to 1.2, "USDCHF" to 1.5, "USDCAD" to 1.5, "NZDUSD" to 1.6, "XAUUSD" to 3.0,
+        "EURJPY" to 1.8, "GBPJPY" to 2.8, "AUDJPY" to 2.0, "EURGBP" to 1.5, "EURAUD" to 2.4, "EURCHF" to 2.0)
 
     /** Колко пипса допуска стрес тестът (двоен моделен спред); приплъзването е отделно и в двата случая. */
     fun allowed(pair: String): Double? = MODEL[pair]?.let { 2 * it }

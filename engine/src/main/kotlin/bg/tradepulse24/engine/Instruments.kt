@@ -16,8 +16,9 @@ data class ContractSpec(val size: Double, val currency: String) {
 }
 
 /**
- * Инструмент: валутна двойка, метал, индекс или петрол. core — един от осемте на TradePulse24 със стратегии и сигнали;
- * останалите (кръстосаните двойки, среброто, индексите и петролът) са за сделки, които отваряш сам, и за „🧮 Колко лота?“.
+ * Инструмент: валутна двойка, метал, индекс или петрол. core — един от осемте на TradePulse24, чиито цени се теглят винаги;
+ * шест кръстосани двойки също имат сигнали — цените им се смятат от основните (Crosses, synthetic). Останалите (другите кръстосани,
+ * среброто, индексите и петролът) са за сделки, които отваряш сам, и за „🧮 Колко лота?“.
  * Златото и среброто следват новините за USD; индексите — новините за валутата си (US30 — USD, GER40 — EUR), петролът — за USD.
  */
 data class Instrument(
@@ -50,6 +51,10 @@ data class Instrument(
     val quote: String get() = profit ?: key.takeLast(3)
     /** Първата в двойката (при метал — XAU или XAG). */
     val base: String get() = key.take(3)
+    /** Кръстосана двойка със сигнали: цената ѝ се смята от две основни (Crosses). */
+    val synthetic: Boolean get() = Crosses.isCross(key)
+    /** Има стратегии и сигнали: осемте основни и кръстосаните, сметнати от тях. */
+    val signals: Boolean get() = core || synthetic
     val metal: Boolean get() = kind == AssetKind.METAL
     /** Индекс или петрол: договорът и цената са различни при всеки брокер. */
     val cfd: Boolean get() = kind == AssetKind.INDEX || kind == AssetKind.OIL
@@ -113,8 +118,10 @@ object Instruments {
     private val byKey = ALL.associateBy { it.key }
     fun get(key: String): Instrument? = byKey[key]
     val KEYS: List<String> = ALL.map { it.key }
-    /** Осемте със стратегии и сигнали — за „Стратегии“, новините и данните по подразбиране. */
+    /** Осемте основни: цените им се теглят винаги — за новините и данните по подразбиране. */
     val CORE: List<Instrument> = ALL.filter { it.core }
+    /** Всички със стратегии и сигнали: осемте основни и кръстосаните, сметнати от тях — за „Стратегии“ и разходите при брокера. */
+    val SIGNALS: List<Instrument> = CORE + ALL.filter { it.synthetic }
     val CURRENCIES = listOf("USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD")
 
     /** „златото“, „среброто“, „US индексите“, „петрола“ или самата валута — за „риска в …“. */

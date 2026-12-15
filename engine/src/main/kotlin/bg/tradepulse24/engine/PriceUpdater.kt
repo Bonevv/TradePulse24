@@ -56,7 +56,7 @@ class PriceUpdater(
         }
         for (instrument in list) {
             val pair = instrument.key
-            val oldM15 = store.bars(pair, Bars.M15)
+            val oldM15 = store.raw(pair, Bars.M15)
             val lastT = oldM15.lastOrNull()?.time
             var done = false
             // Индексите и петролът — само от OANDA (PriceSources.supports); без такъв ключ се пропускат без грешка.
@@ -75,7 +75,7 @@ class PriceUpdater(
                         else -> Polygon(http, keys[source]!!).m15(instrument, lastT ?: (now - 30 * 86400), now)
                     }
                     store.save(pair, Bars.M15, Bars.merge(oldM15, fetched.bars, Bars.M15, instrument.digits))
-                    store.save(pair, Bars.H1, Bars.merge(store.bars(pair, Bars.H1), Bars.hoursFromM15(fetched.bars, now), Bars.H1, instrument.digits))
+                    store.save(pair, Bars.H1, Bars.merge(store.raw(pair, Bars.H1), Bars.hoursFromM15(fetched.bars, now), Bars.H1, instrument.digits))
                     if (fetched.price != null && fetched.priceTime != null) quotes[pair] = Quote(fetched.price, fetched.priceTime, names[source] ?: source)
                     used.add(source)
                     done = true
@@ -95,7 +95,7 @@ class PriceUpdater(
                 continue
             }
             try {
-                val oldDays = store.bars(pair, Bars.D1)
+                val oldDays = store.raw(pair, Bars.D1)
                 if (keys["twelve"].orEmpty().isNotEmpty() && PriceSources.supports(PriceSources.TWELVE, instrument) && "twelve" !in refused && (blocked["twelve"]?.until ?: 0) <= now) {
                     if (now - (d1[pair] ?: 0) >= 3 * 3600) {
                         twelvePause()
@@ -104,7 +104,7 @@ class PriceUpdater(
                         d1[pair] = now
                     }
                 } else {
-                    val hours = store.bars(pair, Bars.H1).takeLast(400)
+                    val hours = store.raw(pair, Bars.H1).takeLast(400)
                     val days = Bars.daysFromH1(hours, now, oldDays.lastOrNull()?.time ?: 0)
                     if (days.isNotEmpty()) store.save(pair, Bars.D1, Bars.merge(oldDays, days, Bars.D1, instrument.digits))
                 }
@@ -117,7 +117,8 @@ class PriceUpdater(
         val limited = blocked.filterValues { it.until > now }
         if (limited.isNotEmpty()) errors.add("Временно ограничен: " + limited.entries.joinToString { (names[it.key] ?: it.key) + " до " + MarketTime.label(it.value.until, now) })
         val source = used.joinToString(" + ") { names[it] ?: it }
-        state = state.copy(quotes = quotes, blocked = limited, d1Updated = d1, attempt = now,
+        // Кръстосаните със сигнали — от цените на основните (истинската им цена остава, ако е поне толкова нова).
+        state = state.copy(quotes = Crosses.withQuotes(quotes), blocked = limited, d1Updated = d1, attempt = now,
             updated = if (ok > 0) now else state.updated, source = if (ok > 0) source else state.source, errors = errors.distinct().take(6))
         store.saveState(state)
         return UpdateReport(true, ok, list.size, state.errors, state.source)
