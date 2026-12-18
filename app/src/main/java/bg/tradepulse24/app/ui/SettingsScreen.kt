@@ -231,13 +231,22 @@ internal fun ModelField(label: String, value: String, onSave: (String) -> Unit) 
     }
 }
 
-@SuppressLint("BatteryLife")
+/** Пести ли Android батерията за приложението (тогава може да забавя проверките в покой). */
 @Composable
-private fun BatteryHint() {
+internal fun batteryLimited(): Boolean {
     val context = LocalContext.current
     val power = context.getSystemService(PowerManager::class.java)
-    if (power != null && !power.isIgnoringBatteryOptimizations(context.packageName)) {
-        Hint("Пестенето на батерията може да забавя фоновите проверки (особено на Samsung/Xiaomi). Разреши работа без ограничение:", Warn)
+    return power != null && !power.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+/** Молбата да не се пести батерията за приложението — Android пита с един бутон. */
+@SuppressLint("BatteryLife")
+@Composable
+internal fun BatteryHint() {
+    val context = LocalContext.current
+    if (batteryLimited()) {
+        Hint("⚡ Android пести батерията за приложението и може да забавя сигналите, когато телефонът е в покой (особено Samsung и Xiaomi). " +
+            "Разреши работа без ограничение — проверките са само при затваряне на свещ и почти не харчат батерия:", Warn)
         TextButton(onClick = { runCatching { context.startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + context.packageName))) } }) { Text("Без ограничение на батерията →") }
     }
 }

@@ -73,6 +73,10 @@ class ScreensTest {
     @Before fun sample() {
         // Сряда 9 декември 2026, 15:10 по София: пазарът е отворен, не е петък — снимките не зависят от това кога вървят тестовете.
         AppClock.fixed = FIXED
+        // Батерията вече е без ограничение (молбата има своя снимка) — иначе е над всяка карта.
+        org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.PowerManager::class.java)).setIgnoringBatteryOptimizations(app.packageName, true)
+        // Точните будилници са разрешени (USE_EXACT_ALARM от Android 13 нагоре се дава при инсталиране).
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
         val now = nowSeconds()
         val f = app.files
         val catalog = app.catalog
@@ -665,9 +669,9 @@ class ScreensTest {
         type("Стоп", "2636")
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneLotCalc() = settings { it.copy(newsGuardMinutes = 0) }.let {
-        shoot("phone-59-lot-calc", Tab.SIGNALS, "от сметката") {
+        shoot("phone-59-lot-calc", Tab.SIGNALS, "1 пипс =") {
             calcGold()
-            compose.onAllNodesWithText("от сметката", substring = true)[0].performScrollTo()
+            compose.onAllNodesWithText("1 пипс =", substring = true)[0].performScrollTo()
         }
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneLotCalcNews() = shoot("phone-60-lot-calc-news", Tab.SIGNALS, "След новината: Купи") {
@@ -677,7 +681,7 @@ class ScreensTest {
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneLotCalcHelp() = settings { it.copy(newsGuardMinutes = 0) }.let {
         shoot("phone-61-lot-help", Tab.SIGNALS, "Лот = риск в пари", dialog = true) {
             calcGold()
-            compose.onAllNodesWithText("от сметката", substring = true)[0].performScrollTo()
+            compose.onAllNodesWithText("1 пипс =", substring = true)[0].performScrollTo()
             compose.onAllNodesWithText("?")[0].performClick(); compose.waitForIdle()
         }
     }
@@ -689,9 +693,9 @@ class ScreensTest {
         }
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalLotWhy() = v7().let {
-        shoot("phone-63-signal-lot-why", Tab.SIGNALS, "1 пипс =") {
+        shoot("phone-63-signal-lot-why", Tab.SIGNALS, "дневният стоп −") {
             press("su-v1", "Защо?")
-            compose.onAllNodesWithText("1 пипс =", substring = true)[0].performScrollTo()
+            compose.onAllNodesWithText("дневният стоп −", substring = true)[0].performScrollTo()
         }
     }
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneSignalNoPrice() {
@@ -708,7 +712,7 @@ class ScreensTest {
             compose.onAllNodesWithText("🧮 Лот")[0].performScrollTo().performClick(); compose.waitForIdle()
             chip("EUR/USD"); chip("Продавам")
             type("Стоп", "1.0880")
-            compose.onAllNodesWithText("от сметката", substring = true)[0].performScrollTo()
+            compose.onAllNodesWithText("1 пипс =", substring = true)[0].performScrollTo()
         }
     }
     /** Версия 6.5: всички валутни двойки — EUR/CHF и кръстосаните, среброто. */
@@ -1001,5 +1005,100 @@ class ScreensTest {
     @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneCrossCard() = shoot("phone-100-cross", Tab.SETTINGS, "Кръстосана двойка: цените ѝ са сметнати от GBP/USD × USD/JPY") {
         page("Стратегии"); press("lib_psar_adx-D1|GBPJPY", "Подробно ▾")
         compose.onAllNodesWithText("Кръстосана двойка: цените ѝ са сметнати", substring = true)[0].performScrollTo(); compose.waitForIdle()
+    }
+
+    // ——— Версия 11 ———
+    /** Android още пести батерията за приложението: молбата „Без ограничение на батерията“ в „Сега“. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneBattery() {
+        org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.PowerManager::class.java)).setIgnoringBatteryOptimizations(app.packageName, false)
+        shoot("phone-101-battery", Tab.SIGNALS, "Без ограничение на батерията")
+    }
+    /** „Състояние“: проверката точно след всяка свещ и колко след затварянето са идвали сигналите (последните 40 свещи). */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneStatusLags() {
+        val f = app.files
+        val now = nowSeconds()
+        val last = now - now % 900
+        val lags = (0 until 40).map { i -> listOf(last - (39 - i) * 900L, when { i == 17 -> 420L; i % 9 == 0 -> 230L; else -> 80L + (i * 7) % 35 }) }
+        f.store.saveState(f.store.state().copy(lags = lags, covered = last, attempt = last + 80))
+        shoot("phone-102-status-lags", Tab.SETTINGS, "сама точно след всяка 15-минутна свещ") {
+            page("Състояние"); compose.onAllNodesWithText("Закъснение на сигналите", substring = true)[0].performScrollTo()
+        }
+    }
+    /** „Стратегии“: рискът на препоръчаните заедно по сделките им в теста — спад, най-лош ден, серия, отворени наведнъж. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneRisk() = shoot("phone-103-risk", Tab.SETTINGS, "Рискът на следените заедно") {
+        page("Стратегии"); scrollTo("risk")
+    }
+    /** Долната част: без най-добрия 1% от сделките, разумният риск срещу лимитите на FTMO и как е вървял наборът, когато USD/JPY е падал. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneRiskAdvice() = shoot("phone-104-risk-advice", Tab.SETTINGS, "Разумен риск на сделка") {
+        page("Стратегии"); scrollTo("risk")
+        compose.onAllNodesWithText("Бъдещият спад може да е по-голям", substring = true)[0].performScrollTo(); compose.waitForIdle()
+    }
+    /** Сделката по златото е с вход 2641,5, а стратегията влезе на 2641: нивата от плана и спрямо моя вход (📍). */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneMyEntry() = mixedGold().let { key ->
+        val f = app.files
+        f.saveTrades(f.trades().let { b -> b.copy(open = b.open.map {
+            if ("m-" + it.id == key) it.copy(follow = true, stopFollow = false, tp1 = 2657.0, tp2 = 2665.0, todo = emptyList()) else it }) })
+        shoot("phone-105-my-entry", Tab.SIGNALS, "Твоят вход 2641,5 е с 5 п. по-лош от входа на стратегията (2641)") {
+            seg("Моите")
+            press(key, "Още ▾")
+            compose.onAllNodesWithText("+1R за теб е при", substring = true)[0].performScrollTo()
+        }
+    }
+    /** „📝 На хартия“ в „Стратегии“: защо на EUR/USD и GBP/USD няма препоръчани и бутонът за най-близките до одобрение. */
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phonePaperPanel() = shoot("phone-106-paper", Tab.SETTINGS, "На хартия: по 2 дневни на EUR/") {
+        page("Стратегии"); scrollTo("paper")
+    }
+    /** Четири на хартия от 2 седмици: записаните им сделки и сигналите им в „Сега“ — отделно, без лот и без „Влязох“. */
+    private fun paperSample(): List<String> {
+        val f = app.files
+        val now = nowSeconds()
+        val keys = bg.tradepulse24.engine.Paper.suggest(app.catalog, listOf("EURUSD", "GBPUSD"), 2, emptyList(), "day")
+        val since = now - 14 * 86400
+        settings { it.copy(paper = keys.associateWith { since }) }
+        val rs = listOf(1.4, -1.0, -1.0, 2.1, -1.0, 0.6, -1.0, 1.8, -1.0)
+        bg.tradepulse24.engine.Paper.save(f.paper, bg.tradepulse24.engine.PaperBook(rs.mapIndexed { i, r ->
+            val k = keys[i % keys.size]
+            val t = since + 3600 + i * 30_000L
+            bg.tradepulse24.engine.PaperTrade("p$i", k, k.substringAfter('|'), if (i % 2 == 0) 1 else -1, t, t + 900, t + 9000, r)
+        }))
+        val e = keys.first { it.endsWith("EURUSD") }
+        val g = keys.first { it.endsWith("GBPUSD") }
+        fun name(k: String) = app.catalog.entry(k.substringBefore('|'))!!.name
+        writeAtomic(f.paperSignals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now, signals = listOf(
+            Signal("pp1", e.substringBefore('|'), name(e), "EURUSD", "EUR/USD", "H1", "1 час", "day", "pending", signalTime = now - 900, validUntil = now + 4 * 3600,
+                orders = listOf(Order(1, "stop", 1.0866, 1.0841, 1.0916))),
+            Signal("pp2", g.substringBefore('|'), name(g), "GBPUSD", "GBP/USD", "H1", "1 час", "day", "open", signalTime = now - 4000, dir = -1, fillPrice = 1.2702,
+                fillTime = now - 3500, stop = 1.2731, stop0 = 1.2731),
+        ))))
+        return keys
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phonePaperFollowing() = paperSample().let {
+        shoot("phone-107-paper-following", Tab.SETTINGS, "Общо на хартия: 9 сделки") { page("Стратегии"); scrollTo("paper") }
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phonePaperSignals() = paperSample().let {
+        shoot("phone-108-paper-signals", Tab.SIGNALS, "НА ХАРТИЯ") { scrollTo("h-paper") }
+    }
+
+    /**
+     * Версия 11: лотът — колко, от какъв риск и защо е по-малък. Като при сметка 5000 $ с риск 1% на сделка: отвореното злато (−51 $ до стопа)
+     * и загуба −18 $ днес оставят до дневния стоп −1,5% (75 $) само 6 $ — затова лотът е 0,03, а не 0,3.
+     */
+    private fun lotCut() {
+        v7()
+        val f = app.files
+        val now = nowSeconds()
+        bg.tradepulse24.engine.Migrate.run(f, now)
+        val book = f.accounts()
+        val me = book.accounts.first { it.kind == "personal" }
+        // Рискът 1% е зададен на сметката; началото ѝ — преди загубата днес (по-старите затворени сделки не са в баланса ѝ).
+        f.saveAccounts(book.copy(accounts = book.accounts.map { if (it.id == me.id) it.copy(riskPct = 1.0, stageStart = now - 3000) else it }))
+        val loss = MyTrade(id = "l1", signalId = "x-l1", strategy = "lib_ema_9_21-H1", strategyName = "EMA 9/21 пресичане", pair = "EURUSD", pairName = "EUR/USD",
+            tf = "H1", tfLabel = "1 час", dir = 1, entry = 1.0850, lots = 0.06, stop = 1.0820, openedAt = now - 5400, risk = 0.003, currency = "USD",
+            status = "closed", exitPrice = 1.0820, closedAt = now - 1800, exitReason = "stop", money = -18.0, r = -1.0, account = me.id, accountName = me.name)
+        f.saveTrades(f.trades().let { it.copy(closed = it.closed + loss) })
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-xxhdpi") fun phoneLotCut() = lotCut().let {
+        // Картата на EUR/USD отгоре: указанието, нивата, 📐 и защо лотът е 0,01 (✂, ↓, ℹ).
+        shoot("phone-109-lot-cut", Tab.SIGNALS, "Причината — дневният ти стоп −1,5%") { scrollTo("su-v2") }
     }
 }

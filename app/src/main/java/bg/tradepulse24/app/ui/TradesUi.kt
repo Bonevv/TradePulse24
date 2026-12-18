@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
@@ -59,6 +60,7 @@ import bg.tradepulse24.engine.MyNews
 import bg.tradepulse24.engine.MyTrades
 import bg.tradepulse24.engine.Payoff
 import bg.tradepulse24.engine.PriceSources
+import bg.tradepulse24.engine.GuardIssue
 import bg.tradepulse24.engine.GuardResult
 import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropAccount
@@ -400,7 +402,7 @@ private fun AccountRows(p: Pick, onToggle: (String) -> Unit, chips: Boolean = tr
                 val l = p.lots(id)
                 val s = p.suggested(id)
                 if (l != null && s != null && l > s * 1.1 + 0.005) Hint("Лотът е над този по правилата — сделката ще се брои извън правилата.", Warn)
-                for (i in g.issues) Hint((when (i.level) { "stop" -> if (i.code == "news") "⏳ " else "⛔ "; "warn" -> "⚠ "; else -> "ℹ " }) + i.text, when (i.level) { "stop" -> if (i.code == "news") Warn else Sell; "warn" -> Warn; else -> Muted })
+                for (i in g.issues) if (i.level == "stop") Hint((if (i.code == "news") "⏳ " else "⛔ ") + i.text, if (i.code == "news") Warn else Sell) else Hint(issueLine(i), issueColor(i))
                 if (a?.paper == true) Hint("На хартия: следя я като истинска, но не влиза в истинските сметки и резултати.", Info)
             } else if (a == null) Hint(if (accounts.isEmpty()) "Добави сметка в „Сметки“ (лична, prop или на хартия) — тогава предлагам лота и пазя лимитите."
                 else "Без сметка: въведи лота сам — лимитите и „Моите правила“ не се проверяват.", Muted)
@@ -425,10 +427,17 @@ internal fun LotBlock(g: GuardResult, st: PropStatus, dir: Int, showNews: Boolea
             Why("Как се смята лотът", Risk.WHY, Risk.WHY_EXAMPLE)
         }
         Hint("${(if (st.account.paper) "📝 " else "") + st.account.name}: ${Risk.explain(z, st.base)}")
-        for (i in g.issues.filter { it.level != "stop" }) Hint((if (i.level == "warn") "⚠ " else "ℹ ") + i.text, if (i.level == "warn") Warn else Muted)
+        for (i in g.issues.filter { it.level != "stop" }) Hint(issueLine(i), issueColor(i))
     } else if (stops.isEmpty() && g.sizing == null) Hint(g.issues.firstOrNull { it.code == "contract" }?.text
         ?: "Не мога да сметна лота: липсва цена за превръщане в ${st.currency}. Натисни „Обнови“.", Warn)
 }
+
+/** Бележка на пазача (без „не“) с иконата ѝ: ✂ лотът е намален, ↓ закръглен, ½ наполовина, ⚠ внимание, ℹ за сведение. */
+internal fun issueLine(i: GuardIssue): String = (if (Prop.lotNote(i)) Prop.noteIcon(i) else if (i.level == "warn") "⚠" else "ℹ") + " " + i.text
+
+/** Цветът ѝ: намаленият лот и рискът наполовина — жълто като предупреждението; другото — бледо. */
+// „Още един лимит“ (Prop.MORE) е бледо: лотът е по най-строгия (✂ в жълто).
+internal fun issueColor(i: GuardIssue): Color = if (i.level == "warn" || i.code == Prop.CUT || i.code == Prop.HALF) Warn else Muted
 
 /** „🧮 Колко лота?“: сметките (при няколко — избор) и лотът по правилата за всяка. ready — входът и стопът са въведени и верни. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -833,9 +842,11 @@ fun MyTradeCard(t: MyTrade, state: UiState, vm: MainViewModel) {
         }
         // Как я управлява стратегията (Версия 10): при „Следвай стратегията“ и „Стоп по стратегията“ — по нивата на модела, с текущия стоп.
         if (signal != null && !t.noSignal && (t.follow || t.stopFollow) && signal.status == "open") {
-            val manage = remember(signal, state.now / 60) {
-                Management.lines(signal, Management.levels(signal), state.now, vm.catalog.eval(signal.strategy, signal.pair)?.be1)
-                    .filter { t.follow || it.icon == "🛡" || it.icon == "💡" }
+            val manage = remember(signal, t.entry, t.risk, state.now / 60) {
+                val lv = Management.levels(signal)
+                // Версия 11: ако моят вход е друг — и нивата от моя вход (📍).
+                (Management.lines(signal, lv, state.now, vm.catalog.eval(signal.strategy, signal.pair)?.be1) + Management.mine(signal, lv, t.entry, t.risk))
+                    .filter { t.follow || it.icon == "🛡" || it.icon == "💡" || it.icon == "📍" }
             }
             ManageBlock(manage, if (t.follow) "🧭 Как я управлява стратегията" else "🧭 Стопът по стратегията (целите са твои)")
         }

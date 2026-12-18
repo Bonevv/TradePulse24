@@ -188,7 +188,10 @@ class PropTest {
         st = status(a, book, none, now)
         near(250.0, st.dailySafe)
         g = Prop.guard(st, "EURUSD", 1, 1.1, 1.095, now, emptyList(), none)
-        assertEquals(0.5, g.lots, 1e-9); assertTrue(g.issues.any { it.text.contains("дневния лимит") })
+        assertEquals(0.5, g.lots, 1e-9)
+        // Причината с числата: дъното, резервът, балансът и колко остава (Версия 11).
+        assertTrue(g.issues.joinToString { it.text }, g.issues.any { it.code == Prop.CUT && it.text.replace('\u00A0', ' ')
+            .contains("Причината — дневният лимит на FTMO: дъното днес е 95 000 $ + резерв 15% (750 $); балансът е 96 000 $ → остават 250 $.") })
         // Отворена сделка с риск 500 до стопа → място няма.
         val withOpen = book.copy(open = listOf(openTrade("a", now - 600, stop = 1.095)))
         st = status(a, withOpen, q("EURUSD" to 1.1), now)

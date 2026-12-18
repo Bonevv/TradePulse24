@@ -57,6 +57,7 @@ import bg.tradepulse24.engine.Management
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.Odds
 import bg.tradepulse24.engine.PairEval
+import bg.tradepulse24.engine.Paper
 import bg.tradepulse24.engine.TradeHours
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
@@ -125,6 +126,8 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
     val recSet = recommended.toSet()
     LazyVerticalGrid(GridCells.Adaptive(360.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         fullLine("compare") { ComparePanel(state, vm, catalog, style, ranked, recommended) }
+        if (state.selection.isNotEmpty()) fullLine("risk") { RiskPanel(state, catalog) }
+        fullLine("paper") { PaperPanel(state, vm, catalog) }
         fullLine("filters") {
             Column {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -141,7 +144,9 @@ fun StrategiesScreen(state: UiState, vm: MainViewModel) {
         items(shown, key = { it.key }) { r ->
             val chance = catalog.chance(r.key)?.takeIf { r.key in approved }
             val why = chance?.let { whyNot(r.key, r.entry, it.edge, r.key in ranked, pick, catalog) }
-            StrategyCard(r, chance, why, r.key in recSet, r.key in state.selection, r.key in approved, catalog) { vm.toggle(r.key) }
+            val since = state.settings.paper[r.key]
+            StrategyCard(r, chance, why, r.key in recSet, r.key in state.selection, r.key in approved, catalog,
+                paper = since?.let { it to Paper.stats(state.paperBook, r.key) }, togglePaper = { vm.setPaper(listOf(r.key), since == null) }) { vm.toggle(r.key) }
         }
     }
 }
@@ -440,11 +445,12 @@ private fun example(catalog: Catalog, key: String, c: Odds.Chance): String {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StrategyCard(r: Row3, chance: Odds.Chance?, whyNot: String?, recommended: Boolean, selected: Boolean, approved: Boolean, catalog: Catalog, toggle: () -> Unit) {
+private fun StrategyCard(r: Row3, chance: Odds.Chance?, whyNot: String?, recommended: Boolean, selected: Boolean, approved: Boolean, catalog: Catalog,
+                         paper: Pair<Long, Paper.Stats>? = null, togglePaper: () -> Unit = {}, toggle: () -> Unit) {
     var open by rememberSaveable(r.key) { mutableStateOf(false) }
     val e = r.eval
-    // Проверките извън теста — за одобрените и за избраните (тях телефонът проверява).
-    val checked = approved || selected
+    // Проверките извън теста — за одобрените, за избраните и за тези на хартия (тях телефонът проверява).
+    val checked = approved || selected || paper != null
     val fwd = catalog.forwardOf(r.key)?.takeIf { checked && it.n > 0 }
     val back = catalog.backOf(r.key)?.takeIf { checked && it.n > 0 }
     val fwdState = if (checked) catalog.forwardState(r.key) else Forward.State.NONE
@@ -475,6 +481,11 @@ private fun StrategyCard(r: Row3, chance: Odds.Chance?, whyNot: String?, recomme
             pills.forEach { (t, c) -> Pill(t, c) }
         }
         whyNot?.let { Hint(it, if (r.entry.provisional || fwdState == Forward.State.WEAKER) Warn else Muted) }
+        // Версия 11: „на хартия“ — само за неследените истински (следените вече дават сигнали за пари).
+        if (!selected) Row(verticalAlignment = Alignment.CenterVertically) {
+            PaperChip(paper != null, togglePaper)
+            if (paper != null) Text(paperLine(paper.first, paper.second), fontSize = 12.sp, lineHeight = 16.sp, color = Muted, modifier = Modifier.padding(start = 8.dp).weight(1f))
+        }
         Text(if (open) "Скрий ▴" else "Подробно ▾", color = Info, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         if (open) {
             FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

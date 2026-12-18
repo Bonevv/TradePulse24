@@ -183,7 +183,9 @@ class V71CfdTest {
         val q = mapOf("US500" to Quote(6_000.0, now))
         val st2 = Prop.status(a, book, q, now, mine)
         val capped = Prop.guard(st2, "US30", 1, 42_000.0, 41_900.0, now, emptyList(), q, book = book, spec = dowSpec)
-        assertEquals(2.0, capped.lots, 1e-9); assertTrue(capped.issues.any { it.text.contains("риска в US индексите") })
+        assertEquals(2.0, capped.lots, 1e-9)
+        assertTrue(capped.issues.joinToString { it.text }, capped.issues.any { it.code == Prop.CUT && it.text.replace('\u00A0', ' ').let { t ->
+            t.contains("Причината — рискът в US индексите до 0,6% (600 $): ако US индексите паднат, отворените губят 400 $") && t.endsWith("→ остават 200 $.") } })
         assertEquals(5.0, Prop.guard(st2, "US30", -1, 42_000.0, 42_100.0, now, emptyList(), q, book = book, spec = dowSpec).lots, 1e-9)
     }
 

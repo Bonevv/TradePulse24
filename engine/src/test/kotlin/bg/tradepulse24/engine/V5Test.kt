@@ -74,10 +74,15 @@ class V5Test {
         val openCap = Prop.status(a, book, quotes, now, MyRules(openPct = 1.0, currencyPct = 0.0))
         near(80.0, openCap.openRisk)
         val g = Prop.guard(openCap, "GBPUSD", 1, 1.3, 1.295, now, emptyList(), quotes, book = book)
-        near(20.0, g.allowed); assertEquals(0.04, g.lots, 1e-9); assertTrue(g.issues.any { it.text.contains("общия риск") })
+        near(20.0, g.allowed); assertEquals(0.04, g.lots, 1e-9)
+        // Причината — с числата: лимитът, какво го е изяло и колко остава (Версия 11).
+        assertTrue(g.issues.joinToString { it.text }, g.issues.any { it.code == Prop.CUT && it.text.replace('\u00A0', ' ')
+            .contains("Причината — общият риск в отворени сделки до 1% (100 $): отворените рискуват 80 $ (EURUSD −80 $) → остават 20 $.") })
         val cur = Prop.status(a, book, quotes, now, MyRules(openPct = 0.0, currencyPct = 1.0))
         val same = Prop.guard(cur, "EURUSD", 1, 1.1, 1.095, now, emptyList(), quotes, book = book)
-        near(20.0, same.allowed); assertTrue(same.issues.joinToString { it.text }, same.issues.any { it.text.contains("риска в EUR") })
+        near(20.0, same.allowed)
+        assertTrue(same.issues.joinToString { it.text }, same.issues.any { it.code == Prop.CUT && it.text.replace('\u00A0', ' ')
+            .contains("Причината — рискът в EUR до 1% (100 $): ако EUR поевтинее, отворените губят 80 $ (EURUSD −80 $) → остават 20 $.") })
         val opposite = Prop.guard(cur, "EURUSD", -1, 1.1, 1.105, now, emptyList(), quotes, book = book)
         near(50.0, opposite.allowed); assertEquals(0.1, opposite.lots, 1e-9)
     }

@@ -1,6 +1,7 @@
 package bg.tradepulse24.app
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,6 +17,7 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
@@ -34,6 +36,7 @@ import bg.tradepulse24.engine.Forward
 import bg.tradepulse24.engine.ForwardBook
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.SharedEngine
+import bg.tradepulse24.engine.Timing
 import bg.tradepulse24.engine.UrlHttp
 import kotlinx.coroutines.flow.MutableSharedFlow
 import java.io.File
@@ -77,6 +80,7 @@ class TradePulseApp : Application() {
         super.onCreate()
         Notifier.channels(this)
         runCatching { Sync.schedule(this) }
+        runCatching { Alarm.next(this) }
     }
 }
 
@@ -114,6 +118,7 @@ object Runner {
             }
         }
         Sync.scheduleReminder(app, now)
+        runCatching { Alarm.next(app) }
         return report
     }
 }
@@ -217,15 +222,56 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     } catch (e: Throwable) {
         if (runAttemptCount < 2) Result.retry() else Result.failure()
     }
+
+    /** Бързата работа (будилника и „Обнови“) на Android под 12 върви като услуга на преден план — с тихо известие. */
+    override suspend fun getForegroundInfo(): ForegroundInfo = ForegroundInfo(7010,
+        NotificationCompat.Builder(applicationContext, Notifier.BRIEF).setSmallIcon(R.drawable.ic_stat).setContentTitle("TradePulse24")
+            .setContentText("Проверява цените и сигналите…").setSilent(true).build())
+}
+
+/**
+ * Будилникът точно след затварянето на свещта (Timing): Android го пуска и когато телефонът е в покой с изгасен екран.
+ * Той пуска бърза работа (цикъла); 15-минутната фонова работа остава резерв, ако будилникът не може да се постави.
+ */
+class CycleAlarm : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.tp
+        // Следващият — веднага, за да не спре веригата, ако цикълът се провали; след цикъла се поставя наново (напр. нов опит за закъсняла свещ).
+        runCatching { Alarm.next(app) }
+        runCatching { Sync.alarm(app) }
+    }
+}
+
+object Alarm {
+    private const val CODE = 7101
+
+    /** Може ли точен час (на Android 12+ — разрешението за точни будилници; на 13+ го има при инсталиране). */
+    fun exact(context: Context): Boolean = Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+
+    /** Поставя будилника за следващата проверка (Timing.wake) — сменя предишния. */
+    fun next(app: TradePulseApp, now: Long = nowSeconds()) {
+        val manager = app.getSystemService(AlarmManager::class.java) ?: return
+        val at = Timing.wake(app.files.store.state(), now) * 1000
+        val pending = PendingIntent.getBroadcast(app, CODE, Intent(app, CycleAlarm::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val exact = exact(app) && runCatching { manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending) }.isSuccess
+        if (!exact) manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+    }
 }
 
 object Sync {
     private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    /** На 15 минути (минимумът на Android). При пестене на батерията системата може да ги отлага. */
+    /** Резервът на будилника: на 15 минути (минимумът на Android). При пестене на батерията системата може да ги отлага. */
     fun schedule(context: Context) {
         val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).setConstraints(network).build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork("cycle", ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+
+    /** От будилника: веднага (бърза работа, и в покой); ако цикъл вече върви или чака — не се пуска втори. */
+    fun alarm(context: Context) {
+        val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network)
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST).build()
+        WorkManager.getInstance(context).enqueueUniqueWork("alarm", ExistingWorkPolicy.KEEP, request)
     }
 
     fun now(context: Context) {

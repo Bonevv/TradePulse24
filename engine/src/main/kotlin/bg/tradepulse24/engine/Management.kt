@@ -178,6 +178,58 @@ object Management {
         return out
     }
 
+    /** Под толкова пипса (или под толкова от риска на стратегията — по-голямото) входовете се броят за еднакви. */
+    const val SAME_PIPS = 1.0
+    const val SAME_RISK = 0.03
+
+    /**
+     * Версия 11 — моят вход се различава от входа на стратегията (lv — нивата ѝ, виж levels): нивата от плана са спрямо нейния вход, а тук —
+     * спрямо моя. С колко е по-добър или по-лош, колко е до стопа от моя вход, къде е +1R за мен и какво е за мен „стопът на входа“ на
+     * стратегията. myRisk — първоначалният ми риск в цена (MyTrade.risk; null — от моя вход до първоначалния стоп на стратегията).
+     * Празно — входовете са почти еднакви или нивата на стратегията не са известни.
+     */
+    fun mine(s: Signal, lv: Levels, entry: Double, myRisk: Double? = null): List<Line> {
+        val m = s.manage
+        val e = lv.entry ?: return emptyList()
+        val d = lv.dir
+        if (d == 0) return emptyList()
+        val pair = s.pair
+        val pip = Instruments.get(pair)?.pip ?: 1e-4
+        val modelRisk = lv.stop?.let { abs(e - it) }?.takeIf { it > 0 }
+        val gap = (e - entry) * d
+        if (abs(gap) < maxOf(SAME_PIPS * pip, (modelRisk ?: 0.0) * SAME_RISK)) return emptyList()
+        fun p(v: Double?) = Speech.price(v, pair)
+        fun pips(v: Double) = Chance.pips(abs(v), pair)
+        val risk = (myRisk ?: lv.stop?.let { (entry - it) * d })?.takeIf { it > 0 }
+        /** Колко R е цената x за мен (от моя вход и моя риск). */
+        fun myR(x: Double): String? = risk?.let { signed((x - entry) * d / it) + "R" }
+        val out = ArrayList<Line>()
+        out += Line("📍", "Твоят вход ${p(entry)} е с ${pips(gap)} ${if (gap > 0) "по-добър" else "по-лош"} от входа на стратегията (${p(e)}) — " +
+            "нивата ѝ горе са от нейния вход. От твоя:")
+        if (lv.stop != null) {
+            val mineTo = (entry - lv.stop) * d
+            // Когато стратегията мести стопа, горе може вече да пише „Сега стопът е …“ — тук е първоначалният (от него е 1R).
+            val stopWord = if (m != null && m.stop != "fixed") "Началният стоп" else "Стопът"
+            out += Line("📍", if (mineTo > 0) "$stopWord ${p(lv.stop)} е на ${pips(mineTo)} от твоя вход" + (modelRisk?.let { " (от нейния — ${pips(it)})" } ?: "") + "."
+                else "$stopWord ${p(lv.stop)} вече е от другата страна на твоя вход — при него излизаш на ${pips(mineTo)} печалба.")
+        }
+        if (risk != null) {
+            val one = entry + d * risk
+            out += Line("📍", "+1R за теб е при ${p(one)}" + (modelRisk?.let { " (за стратегията — при ${p(e + d * it)})" } ?: "") + ".")
+        }
+        val trigger = m?.let { beTrigger(it, lv) }
+        if (m != null && trigger != null && m.stop == "be") myR(trigger)?.let { out += Line("📍", "Стратегията мести стопа, когато цената стигне ${p(trigger)} — при теб това е $it.") }
+        // Стопът „на входа“ на стратегията е на нейния вход — при мен е печалба или загуба.
+        if (m != null && (m.stop in setOf("be", "tp1", "trail") || m.afterFirst)) {
+            val at = e + d * (if (m.stop == "be") m.beOffset ?: 0.0 else 0.0)
+            val r = myR(at)?.let { " ($it)" } ?: ""
+            out += Line("📍", if (gap > 0) "Когато стратегията премести стопа на своя вход (${p(at)}), при теб той заключва ${pips((at - entry) * d)}$r."
+                else "Когато стратегията премести стопа на своя вход (${p(at)}), при теб това още е загуба от ${pips((at - entry) * d)}$r. " +
+                    "Ако искаш без загуба — твоят вход е ${p(entry)}, но това вече не е точно стратегията.")
+        }
+        return out
+    }
+
     /** Едно изречение за известието: „🧭 Стоп фиксиран · без цел — изход по правило · затваря до 22:00“. */
     fun short(s: Signal, dir: Int = s.direction): String? {
         val m = s.manage ?: return null

@@ -9,6 +9,7 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -171,6 +172,16 @@ data class PropStatus(
     /** ok, warn, danger, breach, paused, passed, closed */
     val state: String,
     val notes: List<String>,
+    /** Личният дневен стоп в пари (null — няма) и колко още остава до него, ако всички отворени сделки ударят стоп. */
+    val myDay: Double? = null,
+    val myDaySafe: Double? = null,
+    /** Колко още до дневното дъно на фирмата (с резерва), ако всички отворени сделки ударят стоп; null — няма такъв лимит. */
+    val firmDaySafe: Double? = null,
+    /** Личният седмичен стоп в пари (null — няма) и балансът в понеделник. */
+    val myWeek: Double? = null,
+    val weekStartBalance: Double = 0.0,
+    /** Рискът на сделка без намаляването при спад (%). */
+    val fullRiskPct: Double = riskPct,
 ) {
     val currency: String get() = account.currency
     val reachedTarget: Boolean get() = target != null && profit >= target
@@ -182,11 +193,26 @@ data class GuardIssue(
     /** stop — не влизай; warn — внимание; info — за сведение. */
     val level: String,
     val text: String,
-    /** news — заради важна новина (изчакай, а не „не“); contract — липсва договорът на индекс или петрол. */
+    /**
+     * news — заради важна новина (изчакай, а не „не“); contract — липсва договорът на индекс или петрол;
+     * room — няма място за нов риск, small — дори 0,01 лота е над позволеното (и двете с причината и числата след първото изречение);
+     * cut, round, half, source — бележки за лота (Prop.CUT…).
+     */
     val code: String = "",
 )
 
-data class GuardResult(val account: PropAccount, val sizing: Sizing?, val allowed: Double, val issues: List<GuardIssue>) {
+/**
+ * Едно намаление на риска за сделката: why — кое пречи („дневния ти стоп (−1,5%)“), left — колко остава до него, detail — как е сметнато,
+ * с числата и сделките, които са го изяли („днес затворени −18 $, отворените до стоповете −50 $ (XAU/USD −50 $) → остават 7 $“).
+ */
+data class Cut(val why: String, val left: Double, val detail: String)
+
+/**
+ * Пазачът за една сметка. planned — рискът на сделка в пари по правилата (размерът × риска в %); allowed — колкото позволяват лимитите сега;
+ * cuts — всеки лимит под planned, най-строгият първи.
+ */
+data class GuardResult(val account: PropAccount, val sizing: Sizing?, val allowed: Double, val issues: List<GuardIssue>,
+                       val planned: Double = allowed, val cuts: List<Cut> = emptyList()) {
     val blocked: Boolean get() = issues.any { it.level == "stop" }
     val lots: Double get() = if (blocked || sizing == null || sizing.tooSmall) 0.0 else sizing.lots
     /** Пречи само пауза за новина — лотът по правилата важи след нея. */
@@ -477,7 +503,8 @@ object Prop {
         if (state == "paused") notes.add(0, "Дневната пауза е ударена: сметката е спряна до ${MarketTime.label(resetAt, now)} (не е нарушение).")
         return PropStatus(a, a.size, balance, equity, floating, dayStartBal, dailyLimit, dailyFloor, manual != null, approx, maxLimit, maxFloor, dailyRoom, maxRoom,
             dailySafe, maxSafe, openRisk, afterStops, noStop, open.size, target, profit, tradeDays, minDays, consistency, today, lossesToday,
-            week, weekSafe, dailyMine, peak, drawdownPct, halved, riskPct, personal, rules, payout, inactiveAt, scaling, resetAt, state, notes)
+            week, weekSafe, dailyMine, peak, drawdownPct, halved, riskPct, personal, rules, payout, inactiveAt, scaling, resetAt, state, notes,
+            myDay, mySafe, firmSafe, myWeek, weekStartBal, fullRisk)
     }
 
     private fun hadOpenAt(open: List<MyTrade>, closed: List<MyTrade>, t: Long) =
@@ -629,7 +656,7 @@ object Prop {
         val cur = a.currency
         val price = { p: String -> quotes[p]?.price }
         val issues = ArrayList<GuardIssue>()
-        fun stop(t: String) = issues.add(GuardIssue("stop", t))
+        fun stop(t: String, code: String = "") = issues.add(GuardIssue("stop", t, code))
         fun warn(t: String) = issues.add(GuardIssue("warn", t))
         fun info(t: String) = issues.add(GuardIssue("info", t))
 
@@ -640,23 +667,101 @@ object Prop {
         }
         st.personalStop?.let { stop(it.text) }
 
-        // Колко може да се рискува: рискът на сделка, намален от всеки лимит, който е по-близо.
+        // Колко може да се рискува: рискът на сделка, намален от всеки лимит, който е по-близо. Всяко намаление се помни с числата си
+        // (cuts): картата на сигнала, известието и гласът казват кое е намалило лота и какво го е изяло.
         val base = st.base
-        var allowed = base * st.riskPct / 100
-        var limitBy: String? = null
-        fun cap(left: Double?, why: String) { if (left != null && left < allowed) { allowed = left; limitBy = why } }
-        cap(st.dailySafe, if (st.dailyMine) "дневния ти стоп (−${pct(my.dayPct)})" else "дневния лимит на фирмата (с резерв ${pct(a.bufferPct)})")
-        cap(st.weekSafe, "седмичния ти стоп (−${pct(my.weekPct)})")
-        cap(st.maxSafe, "максималната загуба (с резерв ${pct(a.bufferPct)})")
-        if (r?.riskCapPct != null && a.funded) cap(a.size * r.riskCapPct / 100 * (1 - a.bufferPct / 100) - st.openRisk - max(0.0, -st.floating), "лимита за отворен риск ${pct(r.riskCapPct)} на фирмата")
-        if (my.openPct > 0) cap(base * my.openPct / 100 - st.openRisk, "общия риск в отворени сделки (до ${pct(my.openPct)})")
+        val planned = base * st.riskPct / 100
+        var allowed = planned
+        val cuts = ArrayList<Cut>()
+        fun cap(left: Double?, why: String, detail: () -> String) {
+            if (left == null) return
+            if (left < planned - 0.005) cuts.add(Cut(why, left, detail()))
+            if (left < allowed) allowed = left
+        }
+        // Отворените сделки в сметката и колко губи всяка, ако удари стопа (+ — стопът вече заключва печалба).
+        val mine = book?.open?.filter { it.account == a.id && it.paper == a.paper }.orEmpty()
+        fun atStop(t: MyTrade): Double? = t.stop?.let { MyTrades.pnl(t, it, price).money }
+        fun signed(v: Double) = (if (v > 0.005) "+" else "") + money(v, cur)
+        fun list(items: List<Pair<MyTrade, Double>>): String = if (items.isEmpty()) "" else " (" + items.sortedBy { it.second }.take(3)
+            .joinToString(", ") { (t, v) -> "${t.pairName.ifEmpty { t.pair }} ${signed(v)}" } + (if (items.size > 3) " и още ${items.size - 3}" else "") + ")"
+        val toStops = st.afterStops - st.balance
+        val stopsText = if (abs(toStops) >= 0.005) "отворените до стоповете ${signed(toStops)}" + list(mine.mapNotNull { t -> atStop(t)?.let { t to it } }) else ""
+        val losing = list(mine.mapNotNull { t -> atStop(t)?.takeIf { it < -0.005 }?.let { t to it } })
+        /** „днес затворени −18 $, отворените до стоповете −50 $ (XAU/USD −50 $)“ — какво е изяло лимита; нищо — самият лимит е под риска на сделка. */
+        fun used(vararg parts: String): String = parts.filter { it.isNotBlank() }.joinToString(", ")
+            .ifEmpty { "това е по-малко от риска ти на сделка (${money(planned, cur)})" }
+        fun rest(left: Double) = if (left >= 0.005) "→ остават ${money(left, cur)}" else "→ не остава нищо" + if (left <= -0.005) " (${money(left, cur)})" else ""
+        st.myDaySafe?.let { left ->
+            val day = st.myDay ?: return@let
+            val closed = st.balance - st.dayStartBalance
+            cap(left, "дневния ти стоп (−${pct(my.dayPct)})") {
+                "дневният ти стоп −${pct(my.dayPct)} (${money(day, cur)}): " + used(if (abs(closed) >= 0.005) "днес затворени ${signed(closed)}" else "", stopsText) +
+                    " " + rest(left)
+            }
+        }
+        st.firmDaySafe?.let { left ->
+            val floor = st.dailyFloor ?: return@let
+            val reserve = (st.dailyLimit ?: 0.0) * a.bufferPct / 100
+            cap(left, "дневния лимит на ${r?.firmName ?: "фирмата"} (с резерв ${pct(a.bufferPct)})") {
+                "дневният лимит на ${r?.firmName ?: "фирмата"}: дъното днес е ${money(floor, cur)}" + (if (reserve > 0.005) " + резерв ${pct(a.bufferPct)} (${money(reserve, cur)})" else "") +
+                    "; балансът е ${money(st.balance, cur)}" + (if (stopsText.isNotBlank()) ", $stopsText" else "") + " " + rest(left)
+            }
+        }
+        st.weekSafe?.let { left ->
+            val week = st.myWeek ?: return@let
+            val closed = st.balance - st.weekStartBalance
+            cap(left, "седмичния ти стоп (−${pct(my.weekPct)})") {
+                "седмичният ти стоп −${pct(my.weekPct)} (${money(week, cur)}): " + used(if (abs(closed) >= 0.005) "от понеделник затворени ${signed(closed)}" else "", stopsText) +
+                    " " + rest(left)
+            }
+        }
+        st.maxSafe?.let { left ->
+            val floor = st.maxFloor ?: return@let
+            val reserve = (st.maxLimit ?: 0.0) * a.bufferPct / 100
+            cap(left, "максималната загуба на ${r?.firmName ?: "фирмата"} (с резерв ${pct(a.bufferPct)})") {
+                "максималната загуба на ${r?.firmName ?: "фирмата"}: дъното е ${money(floor, cur)}" + (if (reserve > 0.005) " + резерв ${pct(a.bufferPct)} (${money(reserve, cur)})" else "") +
+                    "; балансът е ${money(st.balance, cur)}" + (if (stopsText.isNotBlank()) ", $stopsText" else "") + " " + rest(left)
+            }
+        }
+        if (r?.riskCapPct != null && a.funded) {
+            val limit = a.size * r.riskCapPct / 100 * (1 - a.bufferPct / 100)
+            val lossNow = max(0.0, -st.floating)
+            val left = limit - st.openRisk - lossNow
+            cap(left, "лимита за отворен риск ${pct(r.riskCapPct)} на ${r.firmName}") {
+                "лимитът на ${r.firmName} за отворен риск ${pct(r.riskCapPct)} (с резерва ${money(limit, cur)}): " +
+                    used(if (st.openRisk > 0.005) "отворените рискуват ${money(st.openRisk, cur)}$losing" else "", if (lossNow > 0.005) "плаваща загуба ${money(lossNow, cur)}" else "") +
+                    " " + rest(left)
+            }
+        }
+        if (my.openPct > 0) {
+            val limit = base * my.openPct / 100
+            val left = limit - st.openRisk
+            cap(left, "общия риск в отворени сделки (до ${pct(my.openPct)})") {
+                "общият риск в отворени сделки до ${pct(my.openPct)} (${money(limit, cur)}): " +
+                    used(if (st.openRisk > 0.005) "отворените рискуват ${money(st.openRisk, cur)}$losing" else "") + " " + rest(left)
+            }
+        }
         if (my.currencyPct > 0 && book != null && dir != 0) {
-            val ex = exposure(book.open.filter { it.account == a.id && it.paper == a.paper }, quotes, null).associateBy { it.currency }
+            val ex = exposure(mine, quotes, null).associateBy { it.currency }
             // Покупка губи, ако базовата валута поевтинее или котираната поскъпне; продажба — обратното. Индекс и петрол — по групата си.
             val worst = Instruments.get(pair)?.legs.orEmpty()
-                .map { (c, sign) -> c to ((if (dir * sign > 0) ex[c]?.ifFalls else ex[c]?.ifRises) ?: 0.0) }.maxByOrNull { it.second }
-            if (worst != null) cap(base * my.currencyPct / 100 - worst.second, "риска в ${Instruments.asset(worst.first)} (до ${pct(my.currencyPct)})")
+                .map { (c, sign) -> Triple(c, dir * sign > 0, (if (dir * sign > 0) ex[c]?.ifFalls else ex[c]?.ifRises) ?: 0.0) }.maxByOrNull { it.third }
+            if (worst != null) {
+                val (c, falls, inIt) = worst
+                val limit = base * my.currencyPct / 100
+                val left = limit - inIt
+                // Сделките, които губят при същото движение на валутата.
+                val same = mine.mapNotNull { t ->
+                    atStop(t)?.takeIf { it < -0.005 }?.takeIf { MyTrades.inst(t)?.legs.orEmpty().any { (lc, ls) -> lc == c && (t.dir * ls > 0) == falls } }?.let { t to it }
+                }
+                cap(left, "риска в ${Instruments.asset(c)} (до ${pct(my.currencyPct)})") {
+                    "рискът в ${Instruments.asset(c)} до ${pct(my.currencyPct)} (${money(limit, cur)}): " +
+                        used(if (inIt > 0.005) "ако ${Instruments.assetMove(c, !falls)}, отворените губят ${money(inIt, cur)}${list(same)}" else "") +
+                        " " + rest(left)
+                }
+            }
         }
+        cuts.sortBy { it.left }
         if (st.noStop > 0) warn("Има отворени сделки с неизвестен риск (без стоп, курс или договор) — лотът е сметнат без тях.")
         if (stop == null) {
             if (my.needStop) stop("Без стоп — правилото ти е всяка сделка да има стоп. Без него рискът е неограничен.")
@@ -666,10 +771,29 @@ object Prop {
         val inst = Instruments.get(pair)
         if (inst?.cfd == true && !inst.with(spec).known)
             issues.add(GuardIssue("info", "Въведи „Размер на договора“ на ${inst.name} от брокера — без него не мога да сметна лота и парите.", "contract"))
-        if (allowed <= 0) stop("Няма място: ако всички отворени сделки ударят стоп, ще стигнеш ${limitBy ?: "лимита"}.")
-        else if (sizing?.tooSmall == true) stop("Дори 0,01 лота рискува ${money(sizing.actualRisk, cur)} — повече от позволените ${money(allowed, cur)} (${limitBy ?: "риск ${pct(st.riskPct)}"}).")
-        else if (sizing != null && limitBy != null) info("Лотът е намален заради $limitBy: до ${money(allowed, cur)} риск.")
-        if (st.halved) info("Сметката е ${pct(st.drawdownPct)} под върха — рискът е наполовина (${pct(st.riskPct)}), докато спадът не стане до ${pct(my.drawdownPct / 2)}.")
+        fun lot(code: String, t: String) = issues.add(GuardIssue("info", t, code))
+        val binding = cuts.firstOrNull()
+        // „Не“ и намаленията казват причината с числата — първо най-строгият лимит, после другите под риска на сделка.
+        if (allowed <= 0) stop(binding?.let { "Няма място за нова сделка. Причината — ${it.detail}." } ?: "Няма място: рискът на сделка е ${pct(st.riskPct)}.", "room")
+        else if (sizing?.tooSmall == true) stop("Дори 0,01 лота рискува ${money(sizing.actualRisk, cur)} — повече от позволените ${money(allowed, cur)}. " +
+            (binding?.let { "Причината — ${it.detail}." } ?: "Рискът ти е ${pct(st.riskPct)} от ${money(base, cur)}, а стопът е ${Speech.r(Math.round(sizing.stopPips * 10) / 10.0)} ${sizing.unitPlural}."), "small")
+        else if (sizing != null) {
+            if (binding != null) {
+                lot(CUT, "Лотът е намален: рискът ти ${pct(st.riskPct)} е ${money(planned, cur)}, а сега са позволени само ${money(allowed, cur)}. Причината — ${binding.detail}.")
+                for (c in cuts.drop(1)) lot(MORE, "Още един лимит — ${c.detail}.")
+            }
+            // Закръгляне надолу до 0,01 лота: при малък лот рискът е видимо под позволения.
+            if (sizing.actualRisk < allowed * 0.9) {
+                val next = Math.round(sizing.lots * 100 + 1) / 100.0
+                lot(ROUND, "Закръглено надолу до 0,01 лота: ${Speech.r(sizing.lots)} лота рискуват ${money(sizing.actualRisk, cur)}, а ${Speech.r(next)} — " +
+                    "${money(next * sizing.stopPips * sizing.pipValue, cur)} (над позволените ${money(allowed, cur)}).")
+            }
+        }
+        if (st.halved) lot(HALF, "Рискът е наполовина — ${pct(st.riskPct)} вместо ${pct(st.fullRiskPct)}: сметката е ${pct(st.drawdownPct)} под върха си " +
+            "(${money(st.peak, cur)}). Правилото ти: при спад от ${pct(my.drawdownPct)} рискът е наполовина, докато спадът не стане до ${pct(my.drawdownPct / 2)}.")
+        // Рискът на сделка е зададен на самата сметка (Сметки → Още) и не е като в „Моите правила“ — да не се чудиш откъде е.
+        if (a.riskPct != null && abs(a.riskPct - my.riskPct) > 1e-9)
+            lot(SOURCE, "Рискът ${pct(a.riskPct)} е зададен за сметката „${a.name}“ (Сметки → ⋯ → Още), а не от „Моите правила“ (${pct(my.riskPct)}).")
 
         // Новини
         val high = events.filter { it.high && Impact.touches(pair, it.currency) }
@@ -735,7 +859,79 @@ object Prop {
         if (fn.size > 1 && fn.any { it.funded }) warn("FundedNext забранява копиране, в което участва финансирана сметка. Еднакви ръчни сделки в няколко сметки — неясно, питай поддръжката.")
 
         if (inst == null) stop("Непознат инструмент.")
-        return GuardResult(a, sizing, allowed, issues)
+        return GuardResult(a, sizing, allowed, issues, planned, cuts)
+    }
+
+    /**
+     * Кодовете на бележките за лота (GuardIssue.code): намален от най-строгия лимит, още един лимит под риска на сделка (по-слаб),
+     * закръглен надолу, наполовина при спад, рискът е зададен на сметката.
+     */
+    const val CUT = "cut"
+    const val MORE = "more"
+    const val ROUND = "round"
+    const val HALF = "half"
+    const val SOURCE = "source"
+    private val LOT_CODES = setOf(CUT, MORE, ROUND, HALF, SOURCE)
+    private fun lotIcon(code: String) = when (code) { CUT, MORE -> "✂"; ROUND -> "↓"; HALF -> "½"; else -> "ℹ" }
+
+    /**
+     * Лотът и защо е такъв — за картата на сигнала и известието: първо колко лота и как е сметнат
+     * („📐 Лична: 0,02 лота = риск 5,5 $ (0,11% от 4 982 $) · стоп 43 пипса · 1 пипс = 0,13 $“), после бележките за лота
+     * („✂ Лотът е намален: рискът ти 1% е 49,82 $, а сега са позволени само 7 $. Причината — дневният ти стоп …“, „↓ Закръглено надолу…“).
+     * По-слабите лимити („Още един лимит“) са в lotMore. Празно — лот няма.
+     */
+    fun lotLines(g: GuardResult, st: PropStatus): List<String> {
+        val z = g.sizing?.takeIf { !it.tooSmall } ?: return emptyList()
+        val notes = g.issues.filter { it.code in LOT_CODES && it.code != MORE }
+        // Откъде е рискът на сделка — само когато лотът е намален или наполовина (тогава обяснява разликата); иначе е шум на всяка карта.
+        val shown = if (notes.any { it.code == CUT || it.code == HALF }) notes else notes.filter { it.code != SOURCE }
+        return listOf("📐 ${if (st.account.paper) "📝 " else ""}${st.account.name}: ${Speech.r(z.lots)} лота = ${Risk.explain(z, st.base)}") +
+            shown.map { "${lotIcon(it.code)} ${it.text}" }
+    }
+
+    /**
+     * Колко пълни загуби или сделки побират личните лимити при риска на сделка — за „Моите правила“ и „Защо?“ при лота:
+     * „При риск 1% на сделка: дневният стоп −1,5% стига за 1 пълна загуба, седмичният −4% — за 4 пълни загуби, отворените сделки до 2% —
+     * 2 сделки наведнъж, една валута до 1,5% — 1 сделка. Когато до лимит остава по-малко от риска на сделка, лотът се намалява…“ Празно — без лимити.
+     * tight — само ако някой лимит побира по-малко от 2 пълни загуби или сделки (тогава лотът често ще е намален), иначе празно.
+     */
+    fun capacity(riskPct: Double, my: MyRules, tight: Boolean = false): String {
+        if (riskPct <= 0) return ""
+        fun n(limit: Double) = floor(limit / riskPct + 1e-9).toInt()
+        if (tight && listOf(my.dayPct, my.weekPct, my.openPct, my.currencyPct).none { it > 0 && n(it) < 2 }) return ""
+        fun losses(k: Int) = when (k) { 0 -> "по-малко от 1 пълна загуба"; 1 -> "1 пълна загуба"; else -> "$k пълни загуби" }
+        fun trades(k: Int) = when (k) { 0 -> "по-малко от 1 сделка"; 1 -> "1 сделка"; else -> "$k сделки" }
+        val parts = listOfNotNull(
+            my.dayPct.takeIf { it > 0 }?.let { "дневният стоп −${pct(it)} стига за ${losses(n(it))}" },
+            my.weekPct.takeIf { it > 0 }?.let { "седмичният −${pct(it)} — за ${losses(n(it))}" },
+            my.openPct.takeIf { it > 0 }?.let { "отворените сделки до ${pct(it)} — ${trades(n(it))} наведнъж" },
+            my.currencyPct.takeIf { it > 0 }?.let { "една валута до ${pct(it)} — ${trades(n(it))}" },
+        )
+        if (parts.isEmpty()) return ""
+        return "При риск ${pct(riskPct)} на сделка: " + parts.joinToString(", ") +
+            ". Когато до някой лимит остава по-малко от риска на сделка, лотът се намалява до това, което остава."
+    }
+
+    /** Другите лимити под риска на сделка (не най-строгият): „✂ Още един лимит — рискът в USD до 1,5% (75 $): …“ — за „Защо?“. */
+    fun lotMore(g: GuardResult): List<String> =
+        if (g.sizing?.tooSmall != false) emptyList() else g.issues.filter { it.code == MORE }.map { "${lotIcon(it.code)} ${it.text}" }
+
+    /** Бележка за лота (намален, закръглен, наполовина, рискът на сметката) — за иконата и цвета на екрана. */
+    fun lotNote(i: GuardIssue): Boolean = i.code in LOT_CODES
+
+    /** Иконата на бележката за лота: ✂ намален, ↓ закръглен, ½ наполовина, ℹ рискът на сметката. */
+    fun noteIcon(i: GuardIssue): String = lotIcon(i.code)
+
+    /**
+     * За гласа с една дума: „Лотът е намален заради дневния ти стоп.“, „Рискът е наполовина заради спада на сметката.“;
+     * при „Няма място“ и „дори 0,01 лота е много“ — „Заради дневния ти стоп.“ Друго „не“ (новина, без стоп…) — нищо: то си казва своето.
+     */
+    fun lotSpoken(g: GuardResult, st: PropStatus): String {
+        val why = g.cuts.firstOrNull()?.why?.substringBefore(" (")
+        val stop = g.issues.firstOrNull { it.level == "stop" }
+        if (stop != null) return if (why != null && (stop.code == "room" || stop.code == "small")) "Заради $why." else ""
+        if (g.sizing == null || g.sizing.tooSmall) return ""
+        return listOfNotNull(why?.let { "Лотът е намален заради $it." }, "Рискът е наполовина заради спада на сметката.".takeIf { st.halved }).joinToString(" ")
     }
 
     internal fun firstSentence(text: String): String = text.substringBefore(". ").let { if (it.endsWith(".")) it else "$it." }.takeIf { text.isNotBlank() } ?: ""

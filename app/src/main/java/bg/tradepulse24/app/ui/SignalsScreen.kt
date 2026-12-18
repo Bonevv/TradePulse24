@@ -172,6 +172,12 @@ private fun LazyGridScope.nowPart(state: UiState, vm: MainViewModel, main: PropS
                 MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+    // Версия 11: сигналите на хартия — отделно, само за наблюдение (без лот и „Влязох“).
+    val paper = state.paperRun?.signals.orEmpty().filter { it.current }.sortedByDescending { it.fillTime ?: it.signalTime }
+    if (paper.isNotEmpty()) {
+        fullLine("h-paper") { SectionTitle("📝 На хартия · ${paper.size}") }
+        items(paper, key = { "p-" + it.id }) { PaperSignalCard(it, state.now) }
+    }
     fullLine("strategies") {
         TextButton(onClick = openStrategies) { Text("📊 Следиш ${state.selection.size} " + (if (state.selection.size == 1) "стратегия" else "стратегии") + " · избери кои →", fontSize = 13.sp) }
     }
@@ -281,7 +287,7 @@ private fun StatusPanel(state: UiState, vm: MainViewModel, openSettings: () -> U
                 Text(market, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = if (open) MaterialTheme.colorScheme.onSurface else Warn)
                 val updated = state.prices.updated
                 Hint((if (updated > 0) "Цени ${MarketTime.label(updated, state.now)} · ${state.prices.source}" else "Цените още не са обновявани") +
-                    (if (state.cycle.lastRun > 0) " · проверка ${MarketTime.label(state.cycle.lastRun, state.now)}, сама на ~15 мин" else ""))
+                    (if (state.cycle.lastRun > 0) " · проверка ${MarketTime.label(state.cycle.lastRun, state.now)}, сама след всяка свещ" else ""))
             }
             if (state.refreshing) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
             else FilledTonalButton(onClick = { vm.refresh() }) { Text("⟳ Обнови") }
@@ -295,6 +301,7 @@ private fun StatusPanel(state: UiState, vm: MainViewModel, openSettings: () -> U
         if (!state.hasAi()) Hint("Без AI ключ: сигналите и календарът работят, но заглавията не се превеждат и Пулс не отговаря.", Warn)
         else if (!state.hasFreeAi()) Hint("Без ключ за Groq или Gemini заглавията не се превеждат (платеният AI се ползва само за въпроси, обяснения и обзор).", Muted)
         if (!state.settings.voiceOn) Hint("🔇 Гласът е изключен (Настройки → Глас). Известията остават.", Muted)
+        BatteryHint()
         val stale = state.prices.quotes.filterKeys { k -> state.selection.any { it.endsWith("|$k") } }.filterValues { open && state.now - it.time > 45 * 60 }
         if (stale.isNotEmpty()) Hint("Стари цени: " + stale.entries.joinToString { "${Instruments.get(it.key)?.name} (${(state.now - it.value.time) / 60} мин)" }, Warn)
         for (e in state.cycle.errors.take(3)) Hint("⚠ $e", Warn)

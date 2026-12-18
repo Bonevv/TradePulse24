@@ -72,6 +72,10 @@ class AppFiles(val root: File) {
     val forward = File(root, "forward.json")
     /** Проверката назад (Backward) и старата часова история за нея — отделно от текущите цени. */
     val backward = File(root, "backward.json")
+    /** Версия 11: сигналите на следените „на хартия“ — отделно, за да не стигат до известията, лота и „Влязох“ (виж Paper). */
+    val paperSignals = File(root, "paper-signals.json")
+    /** Приключилите сделки на хартия. */
+    val paper = File(root, "paper.json")
     val store = PriceStore(root)
     val past = PriceStore(File(root, "past"), seed = { null })
 
@@ -95,6 +99,9 @@ class AppFiles(val root: File) {
     fun saveForward(book: ForwardBook) = Forward.save(forward, book)
     fun backward(): BackBook = Backward.load(backward)
     fun saveBackward(book: BackBook) = Backward.save(backward, book)
+    fun paperRun(): SignalRun? = runCatching { JSON.decodeFromString(SignalRun.serializer(), paperSignals.readText()) }.getOrNull()
+    fun paper(): PaperBook = Paper.load(paper)
+    fun savePaper(book: PaperBook) = Paper.save(paper, book)
 }
 
 /**
@@ -133,7 +140,9 @@ class Cycle(
         fun enrich(): Catalog = base.forPhone(forward, back, settings) { quotes0[it]?.price }
         val catalog = enrich()
         val selection = settings.selection(catalog)
-        val items = catalog.items(selection)
+        // На хартия: смятат се заедно с другите, но сигналите им се пазят отделно (виж Paper).
+        val paper = Paper.keys(catalog, settings.paper, selection)
+        val items = catalog.items(selection + paper.keys)
         // Цените — и за инструментите на отворените ми сделки (стратегията може вече да не е избрана, а сделката се следи),
         // за избраните наскоро в „🧮 Колко лота?“ / „＋ Добави сделка“ и за курсовете, с които печалбата им се превръща във валутата на сметките.
         val openAtStart = files.trades().open
@@ -146,7 +155,7 @@ class Cycle(
         val pairs = wanted + (wanted + signalPairs).flatMap { p -> Risk.needs(p, currencies) + specs(p).flatMap { Risk.needs(p, currencies, it) } }
         // Проверката „от теста насам“: веднъж на ден всички одобрени комбинации и избраните. Тогава се обновяват и цените на
         // инструментите им (иначе се обновяват само следените) — новите свещи са нужни, за да има нови сделки.
-        val pool = Forward.pool(catalog, selection)
+        val pool = Forward.pool(catalog, selection + paper.keys)
         val forwardStart = pool.isNotEmpty() && forward.queue.isEmpty() && (forwardNow || Forward.due(forward, now))
 
         fun announce(a: Announcement) {
@@ -193,14 +202,23 @@ class Cycle(
 
         // 2. Сигнали
         var count = files.run()?.signals?.count { it.current } ?: 0
-        val hash = selection.sorted().hashCode()
+        val hash = (selection.sorted() + paper.keys.sorted().map { "paper:$it" }).hashCode()
         val needSignals = force || (prices?.ok ?: 0) > 0 || state.signalsAt == 0L || now - state.signalsAt >= 3600 || hash != state.selectionHash
         if (needSignals && items.isNotEmpty()) {
             try {
                 val previous = files.run()
-                val keep = previous?.signals?.filter { it.current }?.map { it.id } ?: emptyList()
-                val run = engine.use { it.run(now, files.store, items, keep) }
+                val keep = (previous?.signals.orEmpty() + files.paperRun()?.signals.orEmpty()).filter { it.current }.map { it.id }
+                val all = engine.use { it.run(now, files.store, items, keep) }
+                // Сигналите на хартия — в отделен файл; приключилите се записват (от деня на добавяне).
+                val (onPaper, real) = all.signals.partition { it.key in paper }
+                val run = all.copy(signals = real)
                 writeAtomic(files.signals, JSON.encodeToString(SignalRun.serializer(), run))
+                writeAtomic(files.paperSignals, JSON.encodeToString(SignalRun.serializer(), all.copy(signals = onPaper, holds = emptyList())))
+                if (onPaper.isNotEmpty()) {
+                    val before = files.paper()
+                    val book = Paper.record(before, onPaper, paper)
+                    if (book !== before) files.savePaper(book)
+                }
                 errors.addAll(run.errors.take(3))
                 count = run.signals.count { it.current }
                 if (previous != null) {
@@ -221,6 +239,7 @@ class Cycle(
             }
         } else if (items.isEmpty()) {
             writeAtomic(files.signals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now)))
+            writeAtomic(files.paperSignals, JSON.encodeToString(SignalRun.serializer(), SignalRun(now)))
         }
 
         // 2в. Проверка „от теста насам“ (Forward): по Forward.CHUNK стратегии на цикъл, докато мине целият списък.
@@ -648,11 +667,17 @@ object SignalNews {
             // Сметката и как е сметнат — при първия сметнат лот; за другата посока — само лотът.
             val full = !sized
             if (no == null && z != null) sized = true
+            // Какво е намалило лота — с числата (Версия 11); за другата посока — само ако е друго.
+            val cut = g.cuts.firstOrNull()?.takeIf { no == null && z != null && !z.tooSmall }?.detail
+            val note = (cut?.takeIf { said.add("cut:$it") }?.let { " · ✂ намален — $it" } ?: "") +
+                (if (full && main.halved && no == null) " · ½ рискът е наполовина (${Prop.pct(main.riskPct)} вместо ${Prop.pct(main.fullRiskPct)}) — сметката е ${Prop.pct(main.drawdownPct)} под върха" else "")
             parts.add(when {
+                // „Няма място“ и „дори 0,01 лота е много“ — с причината и числата.
+                no != null && (no.code == "room" || no.code == "small") -> "$where: ⛔ " + no.text.removeSuffix(".")
                 no != null -> "$where: ⛔ " + no.text.substringBefore(". ").removeSuffix(".")
                 z == null -> "$where: не мога да го сметна — липсва цена за превръщане в ${main.currency}"
-                full -> "$where: ${Speech.r(g.ruleLots)} лота за ${main.account.name} · ${Risk.explain(z, main.base)}"
-                else -> "$where: ${Speech.r(g.ruleLots)} лота"
+                full -> "$where: ${Speech.r(g.ruleLots)} лота за ${main.account.name} · ${Risk.explain(z, main.base)}$note"
+                else -> "$where: ${Speech.r(g.ruleLots)} лота$note"
             })
         }
         return "Лот по нивата на сигнала — " + parts.joinToString("; ") + if (sized) ". Провери цената при брокера — ако е далеч от входа, моментът може да е изпуснат." else "."

@@ -87,7 +87,7 @@ class V65Test {
         assertEquals(50.0, silver.pipValue, 1e-9)
         assertEquals(20.0, silver.stopPips, 1e-9)
         assertEquals(0.05, silver.lots, 1e-9)
-        assertEquals("риск 50 $ (0,5% от сметката) · стоп 20 пипса · 1 пипс = 2,5 $", Risk.explain(silver, 10_000.0).replace('\u00A0', ' '))
+        assertEquals("риск 50 $ (0,5% от 10 000 $) · стоп 20 пипса · 1 пипс = 2,5 $", Risk.explain(silver, 10_000.0).replace('\u00A0', ' '))
     }
 
     /** Печалбата по сделка на EUR/CHF в сметка в USD — с курса от сега; маржинът на среброто — по ливъриджа за метали. */

@@ -472,6 +472,8 @@ object Guide {
             if (l.isNotEmpty()) out.add((if (v?.news == true) "След новината: " else "Нивата: ") + l.joinToString("; "))
         }
         if (su.group != Group.SKIP) su.voided.forEach { out.add("✖ $it") }
+        // Лотът и защо е такъв (Версия 11): колко, от какъв риск — и какво го е намалило, с числата.
+        if (su.group != Group.SKIP && v != null && su.skip == null && !su.closed) out.addAll(v.lot)
         out.add("${su.style.full} · ${su.lead.strategyName} (${su.lead.tfLabel})" +
             (if (su.others.isNotEmpty()) " · + още ${su.others.size} в същата посока" else ""))
         // Как се управлява (Версия 10): стоп и цел с една дума — подробно е в картата.

@@ -7,7 +7,9 @@
    Кръстосаните двойки (EUR/JPY…) се смятат от основните. Одобрени са само ако минават проверката и със средната свещ
    (тя е в каталога и в сигналите), и с най-широката, и с най-тясната възможна (modes).
    За одобрените: be1 — колко се променя средният резултат (R при стрес теста), ако стопът отиде на входа при +1R
-   (само при фиксиран стоп), и corr — седмичната корелация на резултата между одобрените комбинации (от 0.3 нагоре). */
+   (само при фиксиран стоп), и corr — седмичната корелация на резултата между одобрените комбинации (от 0.3 нагоре).
+   За одобрените и сделките от теста (trades_r): [минута на сигнала, минути до входа, минути в сделката, R при стрес × 100] —
+   за риска на следените заедно в телефона (спад, най-лош ден, серия). months — затварянето на всеки месец по инструмент. */
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
 const root = path.resolve(__dirname, "..");
 const [pricesDir, outFile] = process.argv.slice(2);
@@ -111,6 +113,10 @@ list.forEach(([strat, tf], k) => {
     const sums = new Map();
     for (const t of closedOf(res.trades, p.pair)) { const w = weekOf(t.exit_time); sums.set(w, (sums.get(w) || 0) + t.r); }
     weekly.set(`${strat.key}-${tf}|${p.pair}`, { from: weekOf(res.start), to: weekOf(res.end), sums });
+    p.trades_r = closedOf(res.trades, p.pair).sort((a, b) => a.signal_time - b.signal_time).map((t) => {
+      const s = Math.floor(t.signal_time / 60), f = Math.floor((t.fill_time || t.signal_time) / 60), x = Math.floor(t.exit_time / 60);
+      return [s, Math.max(0, f - s), Math.max(0, x - f), Math.round(FX.stressR(t) * 100)];
+    });
   }
   entries.push({
     id: `${strat.key}-${tf}`, key: strat.key, tf, style: entry.style, name: strat.name, short: strat.short || "",
@@ -124,6 +130,7 @@ list.forEach(([strat, tf], k) => {
       status: p.assessment.status, allowed: !!p.assessment.allowed, label: p.assessment.label, reason: p.assessment.reason,
       ...(p.modes ? { modes: p.modes } : {}), ...(p.be1 !== undefined && p.be1 !== null ? { be1: p.be1 } : {}),
       ...extras(res.trades, p.pair, !!p.assessment.allowed),
+      ...(p.trades_r ? { trades_r: p.trades_r } : {}),
     })),
   });
   if ((k + 1) % 10 === 0 || k + 1 === list.length) console.log(`${k + 1}/${list.length} · ${Math.round((Date.now() - started) / 1000)} s`);
@@ -151,8 +158,15 @@ for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) 
   if (rho >= 0.3) corr.push([keys[i], keys[j], Math.round(rho * 100) / 100]);
 }
 corr.sort((a, b) => b[2] - a[2]);
+/* Затварянето на всеки месец (UTC) по основен инструмент, от дневните свещи: [ГГГГММ, цена]. */
+const months = {};
+for (const pair of FX.CORE_KEYS) {
+  const last = new Map();
+  for (const b of prices[pair].D1) { const d = new Date(b[0] * 1000); last.set(d.getUTCFullYear() * 100 + d.getUTCMonth() + 1, b[4]); }
+  months[pair] = [...last.entries()].sort((a, b) => a[0] - b[0]);
+}
 fs.writeFileSync(outFile, JSON.stringify({ schema: 1, generated_at: Math.floor(Date.now() / 1000), data_end: end, history,
-  thresholds: { bench: FX.BENCH, stress: FX.STRESS }, approved, corr, entries }) + "\n");
+  thresholds: { bench: FX.BENCH, stress: FX.STRESS }, approved, corr, months, entries }) + "\n");
 const counts = {};
 for (const e of entries) for (const p of e.pairs) counts[p.status] = (counts[p.status] || 0) + 1;
 console.log(`OK: ${entries.length} стратегии × графики; одобрени комбинации: ${approved.length}; ` + JSON.stringify(counts));

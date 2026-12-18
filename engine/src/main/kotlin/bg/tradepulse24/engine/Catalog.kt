@@ -53,6 +53,11 @@ data class PairEval(
     val be1: Double? = null,
     /** Само кръстосаните, одобрени със средната свещ: "wide" и "narrow" — същата проверка с най-широката и най-тясната свещ. */
     val modes: Map<String, ModeEval>? = null,
+    /**
+     * Версия 11, само за одобрените: сделките в теста, подредени по сигнала — [сигнал, минути до входа, минути до изхода, R при стрес × 100]
+     * (сигналът — в минути от 1970). За риска на следените заедно (Portfolio).
+     */
+    @SerialName("trades_r") val tradesR: List<List<Int>>? = null,
 )
 
 @Serializable
@@ -81,6 +86,8 @@ data class Catalog(
     val approved: List<String> = emptyList(),
     /** Седмичната корелация на резултата между одобрените: ["id|двойка", "id|двойка", корелация] — само от 0.3 нагоре. */
     val corr: List<JsonArray> = emptyList(),
+    /** Версия 11: затварянето в края на всеки месец по инструмент — [ГГГГММ, цена] (за това как е вървял наборът, когато инструментът е падал). */
+    val months: Map<String, List<List<Double>>> = emptyMap(),
     val entries: List<CatalogEntry> = emptyList(),
     /** Проверката „от теста насам“ ("id|двойка" → сделките след теста). Не е във файла на каталога — смята се в телефона (Forward). */
     @Transient val forward: Map<String, Forward.Stats> = emptyMap(),

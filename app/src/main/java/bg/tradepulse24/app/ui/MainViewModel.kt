@@ -41,6 +41,7 @@ import bg.tradepulse24.engine.PropAccount
 import bg.tradepulse24.engine.Backward
 import bg.tradepulse24.engine.Forward
 import bg.tradepulse24.engine.aiClient
+import bg.tradepulse24.engine.PaperBook
 import bg.tradepulse24.engine.Guide as TradeGuide
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -56,6 +57,9 @@ data class UiState(
     val now: Long = nowSeconds(),
     val refreshing: Boolean = false,
     val run: SignalRun? = null,
+    /** Версия 11: сигналите на следените „на хартия“ (отделно от истинските) и записаните им сделки. */
+    val paperRun: SignalRun? = null,
+    val paperBook: PaperBook = PaperBook(),
     val calendar: CalendarState = CalendarState(),
     val headlines: HeadlineState = HeadlineState(),
     val cycle: CycleState = CycleState(),
@@ -141,7 +145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val catalog = app.catalog
             val selection = settings.selection(catalog)
             UiState(
-                ready = true, now = nowSeconds(), run = files.run(), calendar = files.calendar(), headlines = files.headlines(), cycle = files.cycleState(),
+                ready = true, now = nowSeconds(), run = files.run(), paperRun = files.paperRun(), paperBook = files.paper(), calendar = files.calendar(), headlines = files.headlines(), cycle = files.cycleState(),
                 brief = files.brief(), settings = settings, prices = files.store.state(),
                 keys = Secrets.ALL.associateWith { app.secrets.get(it).isNotEmpty() },
                 trades = files.trades(),
@@ -360,6 +364,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggle(key: String) {
         val now = _state.value.selection
         setSelection(if (key in now) now - key else now + key)
+    }
+
+    /** Версия 11: следи комбинациите само „на хартия“ (on) или ги махни оттам. */
+    fun setPaper(keys: Collection<String>, on: Boolean) {
+        val at = nowSeconds()
+        updateSettings { s -> s.copy(paper = if (on) s.paper + keys.filter { it !in s.paper }.associateWith { at } else s.paper - keys.toSet()) }
+        viewModelScope.launch { delay(300); refresh(force = false, quiet = true) }
     }
 
     fun saveKey(name: String, value: String) = viewModelScope.launch {

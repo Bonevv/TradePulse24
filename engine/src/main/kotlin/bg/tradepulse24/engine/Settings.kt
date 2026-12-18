@@ -29,6 +29,8 @@ data class Keys(val tiingo: String = "", val twelve: String = "", val groq: Stri
 data class Settings(
     /** Следени комбинации "стратегия-графика|инструмент". null = препоръчаните от честния тест. */
     val selected: Set<String>? = null,
+    /** Версия 11: следени само „на хартия“ (за наблюдение, без истински пари): комбинация → кога е добавена. Виж Paper. */
+    val paper: Map<String, Long> = emptyMap(),
     /** Стил на търговия: "day" (дневна), "swing" (суинг) или "all" (и двете). */
     val tradeStyle: String = "all",
     val notifySignals: Boolean = true,

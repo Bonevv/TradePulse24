@@ -11,14 +11,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import bg.tradepulse24.app.Alarm
 import bg.tradepulse24.engine.AiClient
 import bg.tradepulse24.engine.CalendarSources
 import bg.tradepulse24.engine.Instruments
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.PriceSources
+import bg.tradepulse24.engine.Timing
 
 /** Един ред: точка с цвят, име, кога и какво. */
 @Composable
@@ -30,6 +33,13 @@ private fun StatusRow(name: String, color: Color, detail: String) {
             if (detail.isNotBlank()) Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp)
         }
     }
+}
+
+/** „1 мин 15 сек“, „45 сек“. */
+internal fun secs(s: Long): String = when {
+    s < 60 -> "$s сек"
+    s % 60 == 0L -> "${s / 60} мин"
+    else -> "${s / 60} мин ${s % 60} сек"
 }
 
 /** Брой източници с проблем — за реда в Настройки. */
@@ -53,7 +63,15 @@ internal fun StatusSection(state: UiState) {
 
     SectionTitle("ЦИКЪЛ")
     Panel {
-        StatusRow("Последно обновяване", if (now - state.cycle.lastRun < 3600) Buy else Warn, ago(state.cycle.lastRun) + " · фоново на 15 минути, на екрана — на 5")
+        val exact = Alarm.exact(LocalContext.current)
+        StatusRow("Последно обновяване", if (now - state.cycle.lastRun < 3600) Buy else Warn, ago(state.cycle.lastRun) + " · " +
+            if (exact) "сама точно след всяка 15-минутна свещ (делнично 07–23 ч., иначе на час)" else "сама на ~15 минути — Android не разрешава точен час")
+        val lags = Timing.lags(state.prices)
+        if (lags == null) StatusRow("Закъснение на сигналите", Muted, "Мери се от следващите свещи.")
+        else StatusRow("Закъснение на сигналите", if (lags.p90 <= 300) Buy else Warn,
+            "Последните ${lags.n} свещи: обикновено ${secs(lags.median)} след затварянето, 9 от 10 — до ${secs(lags.p90)}" +
+                (if (lags.late > 0) " · над 5 минути: ${lags.late}" else "") + ". Около минута е нарочно — тогава източникът вече дава свещта.")
+        BatteryHint()
         for (e in state.cycle.errors) StatusRow("Грешка", Warn, e)
         if (state.cycle.errors.isEmpty()) Hint("Без грешки в последния цикъл.", Buy)
     }

@@ -90,12 +90,12 @@ object Risk {
     }
 
     /**
-     * Как е сметнат лотът — едно изречение: рискът в пари и като % от сметката (base — размерът ѝ, от който е рискът),
-     * стопът в пипсове и колко струва 1 пипс при този лот. „риск 50 $ (0,5% от сметката) · стоп 20 пипса · 1 пипс = 2,5 $“.
+     * Как е сметнат лотът — едно изречение: рискът в пари и като % от сумата, от която е рискът (base — размерът на prop сметката или
+     * балансът на личната), стопът в пипсове и колко струва 1 пипс при този лот. „риск 50 $ (0,5% от 10 000 $) · стоп 20 пипса · 1 пипс = 2,5 $“.
      * При индексите — в пунктове: „стоп 80 пункта · 1 пункт = 0,62 $“.
      */
     fun explain(z: Sizing, base: Double): String {
-        val pct = if (base > 0) " (${Prop.pct(z.actualRisk / base * 100)} от сметката)" else ""
+        val pct = if (base > 0) " (${Prop.pct(z.actualRisk / base * 100)} от ${Prop.money(base, z.currency)})" else ""
         val pips = BigDecimal(z.stopPips).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().replace('.', ',')
         return "риск ${Prop.money(z.actualRisk, z.currency)}$pct · стоп $pips ${z.unitPlural} · 1 ${z.unit} = ${Prop.money(z.pipValue * z.lots, z.currency)}"
     }

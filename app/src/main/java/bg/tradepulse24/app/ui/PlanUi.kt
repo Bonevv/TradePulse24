@@ -57,6 +57,7 @@ import bg.tradepulse24.engine.Management
 import bg.tradepulse24.engine.MarketTime
 import bg.tradepulse24.engine.MyOrder
 import bg.tradepulse24.engine.Payoff
+import bg.tradepulse24.engine.Prop
 import bg.tradepulse24.engine.PropStatus
 import bg.tradepulse24.engine.Risk
 import bg.tradepulse24.engine.SignalNews
@@ -118,6 +119,10 @@ internal fun NowBox(step: TradeGuide.Step, label: String = "СЕГА", content: 
         content()
     }
 }
+
+/** Цветът на ред за лота: намален (✂) и наполовина (½) — жълто; как е сметнат и закръглянето — като пояснение. */
+@Composable
+internal fun lotColor(line: String): Color = if (line.startsWith("✂") || line.startsWith("½")) Warn else MaterialTheme.colorScheme.onSurfaceVariant
 
 /** Ред в кутията „СЕГА“ под указанието. */
 @Composable
@@ -267,6 +272,8 @@ internal fun SetupCard(su: TradeGuide.Setup, state: UiState, vm: MainViewModel, 
             // От двете поръчки важи само едната — защо не и другата (за да не се сложи и тя).
             if (!skip) for (x in su.voided) NowText("✖ $x", Warn)
             payoff?.let { NowText("🎯 " + it.text, if (it.tone < 0) Warn else MaterialTheme.colorScheme.onSurfaceVariant) }
+            // Лотът и защо е такъв (Версия 11): колко, от какъв риск — и какво го е намалило, с числата.
+            if (v != null && !skip && !su.closed) for (x in v.lot) NowText(x, lotColor(x))
             // Без цена лотът все пак се казва — по входа и стопа на сигнала.
             if (v == null && !skip && !su.closed) {
                 val byLevels = remember(s, main, state.trades, now / 60, state.calendar, state.settings) {
@@ -323,10 +330,15 @@ private fun WhyBlock(su: TradeGuide.Setup, state: UiState, vm: MainViewModel, ma
             // Накъде мести новината при по-добри и при по-слаби данни — в полза или срещу сделката (в посоката, която важи сега).
             su.news?.let { n -> Impact.forSignal(if (su.side != 0) s.copy(dir = su.side) else s, n.event)?.let { WhyText("📰 " + it.replaceFirstChar { c -> c.uppercase() }) } }
         }
-        su.verdict?.takeIf { it.lots != null }?.plan?.sizing?.let { z -> main?.let { st ->
+        // Как е сметнат лотът и какво го е намалило е в „СЕГА“; тук — колко пълни сделки побират лимитите ти и къде се променят.
+        su.verdict?.takeIf { it.lot.isNotEmpty() || it.lots != null || it.lotSpoken.isNotBlank() }?.let { v -> main?.let { st ->
             WhyTitle("Лотът")
+            // Другите лимити под риска на сделка (най-строгият е в „СЕГА“).
+            for (x in v.lotMore) WhyText(x, Warn)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(Risk.explain(z, st.base), fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                Text(Prop.capacity(st.riskPct, st.rules).let { if (it.isBlank()) "" else "$it " } +
+                    "Лимитите се променят в „Сметки“ → „⚖️ Моите правила“; риск само за една сметка — „Още“ в картата ѝ.",
+                    fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 Why("Как се смята лотът", Risk.WHY, Risk.WHY_EXAMPLE)
             }
         } }

@@ -19,6 +19,10 @@ data class PriceState(
     val updated: Long = 0,
     val source: String = "",
     val errors: List<String> = emptyList(),
+    /** До кое затваряне на 15-минутна свещ са изтеглени валутите и металите (най-старото сред тях) — виж Timing. */
+    val covered: Long = 0,
+    /** Последните закъснения: [затваряне на свещта, секунди до проверката с нея] — за „Състояние“. */
+    val lags: List<List<Long>> = emptyList(),
 )
 
 val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }

@@ -162,10 +162,20 @@ object Entry {
                        /** Двете поръчки (в двете посоки) важат — сложи и двете; false при една посока или когато другата вече не важи. */
                        val both: Boolean = false,
                        /** Защо „не“ (късно, стопът е ударен, до стопа…) — само на екрана, под указанието. */
-                       val detail: String = "") {
+                       val detail: String = "",
+                       /**
+                        * Лотът и защо е такъв (Версия 11): „📐 Лична: 0,02 лота = риск 5,5 $ (0,11% от 4 982 $) · стоп 43 пипса · 1 пипс = 0,13 $“ и
+                        * какво го е намалило („✂ Лотът е намален: …“). На екрана и в известието.
+                        */
+                       val lot: List<String> = emptyList(),
+                       /** Същото с една дума за гласа: „Лотът е намален заради дневния ти стоп.“ */
+                       val lotSpoken: String = "",
+                       /** Другите лимити под риска на сделка (не най-строгият) — за „Защо?“: „✂ Още един лимит — …“. */
+                       val lotMore: List<String> = emptyList()) {
         val text: String get() = "$icon $action$levels"
-        /** За глас: „Купи 0,05 лота сега. Стоп 2640, цел 2671.“ */
-        val spoken: String get() = action + if (levels.isBlank()) "." else ". " + levels.removePrefix(" · ").split(" · ").joinToString(", ").replaceFirstChar { it.uppercase() } + "."
+        /** За глас: „Купи 0,05 лота сега. Стоп 2640, цел 2671.“ (+ защо лотът е намален) */
+        val spoken: String get() = action + (if (levels.isBlank()) "." else ". " + levels.removePrefix(" · ").split(" · ").joinToString(", ").replaceFirstChar { it.uppercase() } + ".") +
+            (if (lotSpoken.isBlank()) "" else " $lotSpoken")
     }
 
     /** Поръчката в изречението: посока, вход, стоп, цели и лотът от основната сметка (null — няма сметка или лотът е под 0,01). */
@@ -195,6 +205,25 @@ object Entry {
             }
         }
         fun plan(l: Leg, g: GuardResult?) = Plan(l.dir, l.entry, l.stop, l.target, l.target2, g?.sizing?.takeIf { !it.tooSmall })
+        // Лотът и защо е такъв — за всяка поръчка. При две поръчки бележките, еднакви за двете, са веднъж, другите — „✂ За Buy Stop: лотът е намален…“.
+        fun note(line: String, l: Leg) = line.substringBefore(" ") + " За ${l.order}: " + line.substringAfter(" ").replaceFirstChar { it.lowercase() }
+        fun merge(per: List<Pair<Leg, List<String>>>): List<String> {
+            if (per.size <= 1) return per.firstOrNull()?.second.orEmpty()
+            val common = per.map { it.second.toSet() }.reduce { x, y -> x intersect y }
+            return per.first().second.filter { it in common } + per.flatMap { (l, lines) -> lines.filter { it !in common }.map { note(it, l) } }
+        }
+        fun lotOf(pairs: List<Pair<Leg, GuardResult?>>): List<String> {
+            if (main == null) return emptyList()
+            val per = pairs.mapNotNull { (l, g) -> g?.let { l to Prop.lotLines(it, main) } }.filter { it.second.isNotEmpty() }
+            if (per.size <= 1) return per.firstOrNull()?.second.orEmpty()
+            // Лотът на всяка поръчка („📐 Buy Stop · Лична: …“), после бележките.
+            return per.map { (l, lines) -> lines.first().replaceFirst("📐 ", "📐 ${l.order} · ") } + merge(per.map { (l, lines) -> l to lines.drop(1) })
+        }
+        fun moreOf(pairs: List<Pair<Leg, GuardResult?>>): List<String> =
+            if (main == null) emptyList() else merge(pairs.mapNotNull { (l, g) -> g?.let { l to Prop.lotMore(it) } }.filter { it.second.isNotEmpty() })
+        fun spokenOf(g: GuardResult?) = if (main != null && g != null) Prop.lotSpoken(g, main) else ""
+        // „Няма място“ и „дори 0,01 лота е много“ — с причината и числата под указанието (и в известието).
+        fun why(i: GuardIssue) = if (i.code == "room" || i.code == "small") i.text.substringAfter(". ", "").trim() else ""
         fun name(g: GuardResult?) = if (many && main != null && g != null) " (${main.account.name})" else ""
         // Пауза за новина: лотът по правилата важи след нея — казва се, за да е готов. Ако пречи и друго (дневна пауза…) — не.
         fun afterLots(g: GuardResult?) = g?.takeIf { !it.blocked || it.newsOnly }?.ruleLots?.takeIf { it > 0 }
@@ -204,16 +233,18 @@ object Entry {
         if (a.kind == Kind.NEWS) {
             val l = legs?.firstOrNull()
             val g = l?.let { check?.invoke(it.dir, it.entry, it.stop) }
-            g?.issues?.firstOrNull { it.level == "stop" && it.code != "news" }?.let { return Verdict(-1, "⛔", it.text.substringBefore(". ").removeSuffix(".")) }
-            return Verdict(0, "⏳", a.headline, after(g), news = true, plan = l?.let { plan(it, g) }, lots = afterLots(g), kind = a.kind, both = a.both)
+            g?.issues?.firstOrNull { it.level == "stop" && it.code != "news" }?.let { return Verdict(-1, "⛔", it.text.substringBefore(". ").removeSuffix("."), detail = why(it), lotSpoken = spokenOf(g)) }
+            return Verdict(0, "⏳", a.headline, after(g), news = true, plan = l?.let { plan(it, g) }, lots = afterLots(g), kind = a.kind, both = a.both,
+                lot = l?.let { lotOf(listOf(it to g)) }.orEmpty(), lotSpoken = spokenOf(g), lotMore = l?.let { moreOf(listOf(it to g)) }.orEmpty())
         }
         if (legs.isNullOrEmpty()) return Verdict(a.tone, "", a.headline, kind = a.kind)
         val checked = legs.map { it to check?.invoke(it.dir, it.entry, it.stop) }
         checked.firstOrNull { it.second?.blocked == true }?.let { (l, g) ->
             val i = g!!.issues.first { it.level == "stop" }
             val text = i.text.substringBefore(". ").removeSuffix(".")
-            return if (i.code == "news") Verdict(0, "⏳", "Изчакай — " + text.replaceFirstChar { it.lowercase() }, after(g), news = true, plan = plan(l, g), lots = afterLots(g), kind = Kind.NEWS, both = a.both)
-                else Verdict(-1, "⛔", text)
+            return if (i.code == "news") Verdict(0, "⏳", "Изчакай — " + text.replaceFirstChar { it.lowercase() }, after(g), news = true, plan = plan(l, g), lots = afterLots(g), kind = Kind.NEWS,
+                both = a.both, lot = lotOf(listOf(l to g)), lotSpoken = spokenOf(g), lotMore = moreOf(listOf(l to g)))
+                else Verdict(-1, "⛔", text, detail = why(i), lotSpoken = spokenOf(g))
         }
         fun lots(g: GuardResult?) = g?.lots?.takeIf { it > 0 }?.let { " ${Speech.r(it)} лота" } ?: ""
         val who = if (many && main != null && checked.any { (it.second?.lots ?: 0.0) > 0 }) " (${main.account.name})" else ""
@@ -221,13 +252,17 @@ object Entry {
         val levels = (l.stop?.let { " · стоп ${p(it)}" } ?: "") + (l.target?.let { " · цел ${p(it)}" } ?: "")
         val pl = plan(l, g)
         val n = g?.lots?.takeIf { it > 0 }
+        val lot = lotOf(checked)
+        val said = spokenOf(g)
+        val more = moreOf(checked)
         return when (a.kind) {
-            Kind.ENTER -> Verdict(1, "✅", "${if (l.dir > 0) "Купи" else "Продай"}${lots(g)} сега$who", levels, plan = pl, lots = n, kind = a.kind)
+            Kind.ENTER -> Verdict(1, "✅", "${if (l.dir > 0) "Купи" else "Продай"}${lots(g)} сега$who", levels, plan = pl, lots = n, kind = a.kind, lot = lot, lotSpoken = said, lotMore = more)
             Kind.PLACE -> if (a.both) Verdict(1, "✅", "Сложи " + checked.joinToString(" и ") { (x, y) -> "${x.order}${lots(y)} на ${p(x.entry)}" } + who,
-                " · която се задейства първа, отменя другата", plan = pl, lots = n, kind = a.kind, both = true)
-                else Verdict(1, "✅", "Сложи ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl, lots = n, kind = a.kind)
-            Kind.WAIT -> Verdict(0, "⏳", "Изчакай — ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl, lots = n, kind = a.kind)
-            Kind.AGAINST -> Verdict(0, "⚠", "Цената тръгна към стопа — по-сигурно ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl, lots = n, kind = a.kind)
+                " · която се задейства първа, отменя другата", plan = pl, lots = n, kind = a.kind, both = true, lot = lot, lotSpoken = said, lotMore = more)
+                else Verdict(1, "✅", "Сложи ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl, lots = n, kind = a.kind, lot = lot, lotSpoken = said, lotMore = more)
+            Kind.WAIT -> Verdict(0, "⏳", "Изчакай — ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl, lots = n, kind = a.kind, lot = lot, lotSpoken = said, lotMore = more)
+            Kind.AGAINST -> Verdict(0, "⚠", "Цената тръгна към стопа — по-сигурно ${l.order}${lots(g)} на ${p(l.entry)}$who", levels, plan = pl, lots = n, kind = a.kind,
+                lot = lot, lotSpoken = said, lotMore = more)
             else -> Verdict(a.tone, "", a.headline, kind = a.kind)
         }
     }

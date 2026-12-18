@@ -229,6 +229,11 @@ fun MyRulesPanel(state: UiState, vm: MainViewModel) {
             TextButton(onClick = { editing = !editing }) { Text(if (editing) "Затвори" else "Промени") }
         }
         Text(rulesText(s.rules, s.newsGuardMinutes), fontSize = 13.sp, lineHeight = 18.sp)
+        // Колко пълни сделки побират лимитите — само когато някой побира под 2 (тогава лотът често е намален); и при собствения риск на сметка
+        // (лимитите са същите, а рискът на сделка — друг). Винаги — докато ги променяш и в „Защо?“ при сигнала.
+        Prop.capacity(s.rules.riskPct, s.rules, tight = true).takeIf { it.isNotBlank() }?.let { Hint(it, Warn) }
+        for ((r, names) in own.groupBy { it.riskPct!! }.filterKeys { kotlin.math.abs(it - s.rules.riskPct) > 1e-9 })
+            Prop.capacity(r, s.rules, tight = true).takeIf { it.isNotBlank() }?.let { Hint(names.joinToString { a -> a.name } + ": " + it.replaceFirstChar { c -> c.lowercase() }, Warn) }
         Hint("Важат за всички сметки. Пазачът ги проверява преди „Влязох“ и намалява лота до най-близкия лимит; в prop сметка важи и правилото на фирмата — по-строгото.", Muted)
         if (own.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { Hint("Собствен риск: " + own.joinToString { "${it.name} ${p(it.riskPct)}" }, Info) }
@@ -300,6 +305,7 @@ private fun RulesForm(start: MyRules, startNews: Int, vm: MainViewModel, onDone:
                 RuleRow("Пауза около важни новини", opts(listOf(0, 5, 15, 30), news), news, { if (it == 0) "без" else "±$it мин" },
                     "Без нови сделки толкова минути преди и след важна (червена) новина за валутите на инструмента: тогава цената скача и стоповете се удрят случайно. Правилата на prop фирмите за новини се проверяват отделно.",
                     "Пауза ±15 мин, доклад за заетостта в САЩ в 15:30 → от 15:15 до 15:45 изречението при сигналите с USD е „Изчакай“.") { news = it }
+                Prop.capacity(risk, edited).takeIf { it.isNotBlank() }?.let { Hint(it, Info) }
                 Hint("Отделен риск за една сметка (напр. по-малко в prop) — „Още“ в картата ѝ.", Muted)
             }
         },
@@ -893,10 +899,13 @@ fun AccountLots(pair: String, dir: Int, entry: Double?, stop: Double?, state: Ui
                     g.newsOnly && g.ruleLots > 0 -> Text("⏳ ${num(g.ruleLots)} лота след новината", color = Warn, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     g.newsOnly -> Text("⏳ след новината", color = Warn, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     else -> Text("${num(g.lots)} лота · ${m(g.sizing?.actualRisk, a.currency)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (g.issues.any { it.level == "warn" }) Warn else Buy)
+                        color = if (g.issues.any { it.level == "warn" || it.code == Prop.CUT || it.code == Prop.HALF }) Warn else Buy)
                 }
             }
             (stopIssue ?: g.issues.firstOrNull { it.level == "warn" })?.let { Hint(it.text, if (it.level == "stop") Sell else Warn) }
+            // Защо лотът в тази сметка е по-малък: най-строгият лимит с числата и рискът наполовина при спад.
+            if (stopIssue == null) listOfNotNull(g.issues.firstOrNull { it.code == Prop.CUT }, g.issues.firstOrNull { it.code == Prop.HALF })
+                .forEach { Hint(issueLine(it), Warn) }
         }
     }
 }

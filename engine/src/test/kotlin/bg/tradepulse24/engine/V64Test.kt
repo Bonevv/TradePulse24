@@ -18,14 +18,14 @@ class V64Test {
     @Test fun howTheLotIsComputed() {
         val z = Risk.size("EURUSD", 1.1, 1.0975, 10_000.0, 0.5, "USD") { null }!!
         assertEquals(0.2, z.lots, 1e-9)
-        assertEquals("риск 50 $ (0,5% от сметката) · стоп 25 пипса · 1 пипс = 2 $", plain(Risk.explain(z, 10_000.0)))
+        assertEquals("риск 50 $ (0,5% от 10 000 $) · стоп 25 пипса · 1 пипс = 2 $", plain(Risk.explain(z, 10_000.0)))
         val down = Risk.size("EURUSD", 1.1, 1.097, 10_000.0, 0.5, "USD") { null }!!
         assertEquals(0.16, down.lots, 1e-9)
-        assertEquals("риск 48 $ (0,48% от сметката) · стоп 30 пипса · 1 пипс = 1,6 $", plain(Risk.explain(down, 10_000.0)))
+        assertEquals("риск 48 $ (0,48% от 10 000 $) · стоп 30 пипса · 1 пипс = 1,6 $", plain(Risk.explain(down, 10_000.0)))
         // Злато: 1 пипс = 0,1 $ на унция, 100 унции в лот → 10 $ на пипс при 1 лот.
         val gold = Risk.size("XAUUSD", 2650.0, 2640.0, 10_000.0, 0.5, "USD") { null }!!
         assertEquals(0.05, gold.lots, 1e-9)
-        assertEquals("риск 50 $ (0,5% от сметката) · стоп 100 пипса · 1 пипс = 0,5 $", plain(Risk.explain(gold, 10_000.0)))
+        assertEquals("риск 50 $ (0,5% от 10 000 $) · стоп 100 пипса · 1 пипс = 0,5 $", plain(Risk.explain(gold, 10_000.0)))
         // Prop: рискът е от размера на сметката, а не от баланса.
         val now = at("2026-12-09T10:00")
         val prop = Prop.create("f", "FTMO", PropFirms.get("ftmo-2step"), 100_000.0, "USD", 1, now - 86_400, 0.0, "", now - 86_400)
@@ -86,7 +86,7 @@ class V64Test {
         fun b(st: PropStatus?, sig: Signal = gold, trades: TradeBook = TradeBook()) = plain(SignalNews.byLevels(sig, now, Settings(), emptyMap(), emptyList(), st, trades))
         val text = b(main)!!
         assertTrue(text, text.startsWith("Лот по нивата на сигнала — покупка (вход 2"))
-        assertTrue(text, text.contains("): 0,05 лота за Лична · риск 50 $ (0,5% от сметката) · стоп 100 пипса · 1 пипс = 0,5 $. Провери цената при брокера"))
+        assertTrue(text, text.contains("): 0,05 лота за Лична · риск 50 $ (0,5% от 10 000 $) · стоп 100 пипса · 1 пипс = 0,5 $. Провери цената при брокера"))
         // Две поръчки в двете посоки — лот за всяка.
         val both = gold.copy(orders = gold.orders + Order(-1, "limit", entry = 2630.0, stop = 2635.0, tp1 = 2620.0))
         val two = b(main, both)!!
